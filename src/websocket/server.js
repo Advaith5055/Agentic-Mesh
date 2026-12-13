@@ -2212,7 +2212,6 @@ export function startWebSocketServer(port, context) {
 
       const initialState = {
         type: 'init',
-        apiKey: apiKey || config.API_KEY || 'mesh-dev-key',
         peers: peerRegistry ? peerRegistry.toJSON() : [],
         dbState,
         meshLogs,

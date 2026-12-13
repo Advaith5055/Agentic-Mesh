@@ -86,7 +86,8 @@ export default function AgenticMeshDashboard() {
   const [newTaskPriority, setNewTaskPriority] = useState('medium');
   const [isSubmittingTask, setIsSubmittingTask] = useState(false);
   const [taskCreationError, setTaskCreationError] = useState(null);
-  const [apiKey, setApiKey] = useState('mesh-dev-key');
+  const [apiKey, setApiKey] = useState('');
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
 
   // Approval Action Modal State
   const [activeApproval, setActiveApproval] = useState(null);
@@ -147,7 +148,7 @@ export default function AgenticMeshDashboard() {
 
   const getApiHeaders = useCallback((extra = {}) => ({
     'Content-Type': 'application/json',
-    'x-api-key': apiKey || 'mesh-dev-key',
+    'x-api-key': apiKey,
     ...extra
   }), [apiKey]);
 
@@ -188,7 +189,7 @@ export default function AgenticMeshDashboard() {
   // ───────────────────────────────────────────────────────────────────────────
   const fetchWorkflowData = useCallback(async () => {
     try {
-      const hdrs = { 'x-api-key': apiKey || 'mesh-dev-key' };
+      const hdrs = { 'x-api-key': apiKey };
       const [tRes, nRes, aRes, cRes, rRes, mRes, audRes] = await Promise.all([
         fetch(getApiUrl('/tasks'), { headers: hdrs }).catch(() => null),
         fetch(getApiUrl('/nodes'), { headers: hdrs }).catch(() => null),
@@ -215,7 +216,7 @@ export default function AgenticMeshDashboard() {
     if (!taskId) return;
     setIsLoadingDetails(true);
     try {
-      const res = await fetch(getApiUrl(`/tasks/${taskId}`), { headers: { 'x-api-key': apiKey || 'mesh-dev-key' } });
+      const res = await fetch(getApiUrl(`/tasks/${taskId}`), { headers: { 'x-api-key': apiKey } });
       if (res.ok) {
         const details = await res.json();
         setSelectedTaskDetails(details);
@@ -229,21 +230,21 @@ export default function AgenticMeshDashboard() {
 
   const fetchDbState = useCallback(async () => {
     try {
-      const res = await fetch(getApiUrl('/db/state'), { headers: { 'x-api-key': apiKey || 'mesh-dev-key' } });
+      const res = await fetch(getApiUrl('/db/state'), { headers: { 'x-api-key': apiKey } });
       if (res.ok) setDbState(await res.json());
     } catch { }
   }, [getApiUrl, apiKey]);
 
   const fetchPeers = useCallback(async () => {
     try {
-      const res = await fetch(getApiUrl('/peers'), { headers: { 'x-api-key': apiKey || 'mesh-dev-key' } });
+      const res = await fetch(getApiUrl('/peers'), { headers: { 'x-api-key': apiKey } });
       if (res.ok) setPeers(await res.json());
     } catch { }
   }, [getApiUrl, apiKey]);
 
   const fetchMeshLogs = useCallback(async () => {
     try {
-      const res = await fetch(getApiUrl('/db/mesh-log'), { headers: { 'x-api-key': apiKey || 'mesh-dev-key' } });
+      const res = await fetch(getApiUrl('/db/mesh-log'), { headers: { 'x-api-key': apiKey } });
       if (res.ok) setMeshLogs(await res.json());
     } catch { }
   }, [getApiUrl, apiKey]);
@@ -251,7 +252,7 @@ export default function AgenticMeshDashboard() {
   const fetchWorkflowMessages = useCallback(async (taskId = null) => {
     try {
       const url = taskId ? getApiUrl(`/tasks/${taskId}/messages`) : getApiUrl('/messages?limit=200');
-      const res = await fetch(url, { headers: { 'x-api-key': apiKey || 'mesh-dev-key' } });
+      const res = await fetch(url, { headers: { 'x-api-key': apiKey } });
       if (res.ok) {
         const msgs = await res.json();
         setWorkflowMessages(msgs);
@@ -267,7 +268,7 @@ export default function AgenticMeshDashboard() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': apiKey || 'mesh-dev-key'
+          'x-api-key': apiKey
         },
         body: JSON.stringify({
           prompt: 'Perform collaborative mesh audit and inventory intelligence synchronization: verify schema health, audit category distribution, and register operational analytics snapshot.'
@@ -304,7 +305,6 @@ export default function AgenticMeshDashboard() {
   const handleWsMessage = useCallback((msg) => {
     switch (msg.type) {
       case 'init':
-        if (msg.apiKey) setApiKey(msg.apiKey);
         setPeers(msg.peers || []);
         if (msg.dbState) setDbState(msg.dbState);
         if (msg.meshLogs) setMeshLogs(msg.meshLogs);
@@ -967,6 +967,26 @@ export default function AgenticMeshDashboard() {
               onChange={(e) => setCustomPort(e.target.value)}
               className="w-16 bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 text-slate-200 text-xs font-mono focus:outline-none focus:border-cyan-400"
             />
+          </form>
+          <form
+            onSubmit={(e) => { e.preventDefault(); setApiKey(apiKeyDraft.trim()); }}
+            className="flex items-center gap-1 border-l border-slate-800 pl-2"
+          >
+            <input
+              type="password"
+              aria-label="API key for protected requests"
+              title="API key for protected dashboard requests"
+              placeholder="API key"
+              value={apiKeyDraft}
+              onChange={(e) => setApiKeyDraft(e.target.value)}
+              className="w-24 bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 text-slate-200 text-xs font-mono focus:outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              className="px-1.5 py-0.5 rounded text-cyan-300 hover:bg-slate-900 text-xs font-mono"
+            >
+              Apply
+            </button>
           </form>
         </div>
 
