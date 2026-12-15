@@ -114,8 +114,24 @@ def main():
         print(f"Error: {args.eval_file} not found.")
         sys.exit(1)
 
-    with open(args.eval_file, "r", encoding="utf-8") as f:
-        lines = [json.loads(line.strip()) for line in f if line.strip()]
+    lines = []
+    try:
+        with open(args.eval_file, "r", encoding="utf-8") as f:
+            for line_number, line in enumerate(f, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    lines.append(json.loads(line))
+                except json.JSONDecodeError as err:
+                    print(f"Error: invalid JSON in {args.eval_file} at line {line_number}: {err.msg} (column {err.colno}).")
+                    sys.exit(1)
+    except OSError as err:
+        print(f"Error: could not read {args.eval_file}: {err}")
+        sys.exit(1)
+
+    if not lines:
+        print(f"Error: {args.eval_file} contains no evaluation examples.")
+        sys.exit(1)
 
     total = len(lines)
     json_valid_count = 0
