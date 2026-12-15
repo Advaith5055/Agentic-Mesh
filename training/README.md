@@ -89,12 +89,13 @@ python training/train_qlora.py \
 
 ## 5. Benchmarking & Evaluation
 
-Run `evaluate.py` to test accuracy against the held-out test suite:
+Run `evaluate.py` to validate the held-out examples and compare live model plans with their references:
 
-### Offline Dataset Target Verification:
+### Offline Target Validation
 ```bash
 python training/evaluate.py --offline
 ```
+This checks the reference plans in `eval.jsonl` without calling a model. It is a dataset sanity check, not a model accuracy score.
 
 ### Live Evaluation against Local Ollama:
 ```bash
@@ -103,9 +104,8 @@ python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-
 
 The script produces a comprehensive scorecard:
 - **Valid JSON Syntax %**: Verifies output parses as valid JSON.
-- **Operation Compliance %**: Verifies operations are strictly in `{INSERT, UPDATE, DELETE}`.
-- **Table Allowlist Compliance %**: Verifies tables are strictly in `{categories, items, suppliers, item_suppliers}`.
-- **Full Schema Validity %**: Verifies required fields, types, and constraints.
+- **Schema Compliant Plans %**: Verifies operations and tables are allowed and required insert fields are present.
+- **Reference Plan Match %**: In live mode, checks whether the model produced the expected operations and values. JSON object key order and whitespace do not affect this exact-match score.
 
 ---
 

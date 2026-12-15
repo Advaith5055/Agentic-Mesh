@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
 Agentic Mesh — Evaluation and Benchmark Script
-Evaluates fine-tuned model outputs against training/eval.jsonl test cases.
-Can evaluate via Ollama REST API or offline dataset validation.
+Validates training/eval.jsonl targets or evaluates live Ollama plans against them.
+Offline mode checks only the reference dataset; it does not call a model.
 Computes:
   - JSON Parse Validity %
-  - Tool Operation Compliance % (INSERT, UPDATE, DELETE only)
-  - Allowlist Table Compliance % (categories, items, suppliers, item_suppliers)
-  - Full Schema Validity %
+  - Basic Schema Compliance %
+  - Exact Reference Plan Match % in live mode
 """
 
 import argparse
@@ -90,6 +89,11 @@ def validate_operations(ops):
     return len(errors) == 0, errors
 
 
+def canonicalize_plan(plan):
+    """Serialize a plan so JSON object key order and whitespace do not affect comparison."""
+    return json.dumps(plan, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 if sys.stdout.encoding != 'utf-8':
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -116,6 +120,7 @@ def main():
     total = len(lines)
     json_valid_count = 0
     schema_valid_count = 0
+    reference_match_count = 0
 
     for i, item in enumerate(lines, 1):
         user_prompt = item["messages"][0]["content"]
@@ -157,6 +162,14 @@ def main():
                 print("   [PASS] Valid JSON & Schema Compliant")
             else:
                 print(f"   [FAIL] Schema Violations: {'; '.join(errs)}")
+
+            if not args.offline:
+                expected_plan = json.loads(target_output)
+                if canonicalize_plan(parsed) == canonicalize_plan(expected_plan):
+                    reference_match_count += 1
+                    print("   [PASS] Matches reference plan")
+                else:
+                    print("   [FAIL] Plan differs from reference")
         else:
             print("   [FAIL] Invalid JSON Syntax")
 
@@ -166,6 +179,10 @@ def main():
     print(f"Total Test Cases:       {total}")
     print(f"Valid JSON Syntax:      {json_valid_count}/{total} ({json_valid_count/total*100:.1f}%)")
     print(f"Schema Compliant Plans: {schema_valid_count}/{total} ({schema_valid_count/total*100:.1f}%)")
+    if args.offline:
+        print("Reference Plan Match:   N/A (offline mode validates target data only)")
+    else:
+        print(f"Reference Plan Match:   {reference_match_count}/{total} ({reference_match_count/total*100:.1f}%)")
     print("================================================================\n")
 
 

@@ -632,11 +632,14 @@ npm run build:executor-dashboard
 # 1. Train with 4-bit QLoRA on Google Gemma
 python training/train_qlora.py --model_id google/gemma-3-1b-it --epochs 3
 
-# 2. Evaluate
+# 2. Validate the held-out reference data (does not run the model)
 python training/evaluate.py --offline
 
-# 3. Deploy to Ollama
+# 3. Create the Ollama model
 ollama create agentic-mesh-planner -f training/Modelfile
+
+# 4. Evaluate model output against the reference plans
+python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-mesh-planner
 ```
 
 - **Training Data**: 32+ multi-table 3NF examples in `training/train.jsonl`
