@@ -58,6 +58,19 @@ def format_chat_prompt(batch, tokenizer):
     return {"text": formatted_texts}
 
 
+def normalized_user_prompts(dataset):
+    """Return case- and whitespace-normalized user prompts from a chat dataset."""
+    prompts = set()
+    for example in dataset:
+        messages = example.get("messages", [])
+        user_message = next((message for message in messages if message.get("role") == "user"), None)
+        if user_message and isinstance(user_message.get("content"), str):
+            prompt = " ".join(user_message["content"].split()).casefold()
+            if prompt:
+                prompts.add(prompt)
+    return prompts
+
+
 def main():
     args = parse_args()
     print("================================================================")
@@ -122,6 +135,15 @@ def main():
     print("\nLoading datasets...")
     train_dataset = load_dataset("json", data_files=args.train_file, split="train")
     eval_dataset = load_dataset("json", data_files=args.eval_file, split="train") if os.path.exists(args.eval_file) else None
+
+    if eval_dataset is not None:
+        shared_prompts = normalized_user_prompts(train_dataset) & normalized_user_prompts(eval_dataset)
+        if shared_prompts:
+            print(
+                "Error: normalized user prompts appear in both training and evaluation data. "
+                "Move duplicate prompts to one split so evaluation stays held out."
+            )
+            sys.exit(1)
 
     print(f"Loaded {len(train_dataset)} training examples.")
     if eval_dataset:

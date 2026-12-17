@@ -44,8 +44,10 @@ Fine-tuning ensures the model:
 - **`train.jsonl`**: 32 diverse, 3NF-compliant training examples covering single and multi-step inserts, updates, deletes, and junction table associations.
 - **`eval.jsonl`**: 12 held-out evaluation examples for validation and benchmarking.
 - **`train_qlora.py`**: Production-ready PyTorch / Hugging Face QLoRA fine-tuning script with 4-bit NF4 quantization and PEFT.
-- **`evaluate.py`**: Automated evaluation scorecard script measuring JSON validity, schema compliance, and tool operation accuracy.
+- **`evaluate.py`**: Automated scorecard for JSON validity, basic schema compliance, and live reference-plan matches.
 - **`Modelfile`**: Ready-to-use Ollama configuration file with system prompts, deterministic sampling parameters, and stop tokens.
+
+Before training, the script checks that case- and whitespace-normalized user prompts do not appear in both `train.jsonl` and `eval.jsonl`. Keep each repeated prompt in one split so evaluation examples remain held out.
 
 ---
 
