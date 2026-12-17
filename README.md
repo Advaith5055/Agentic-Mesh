@@ -98,7 +98,7 @@
 | **Atomic Transactions** | SQLite WAL mode, all-or-nothing atomic commits, complete rollback on error, foreign key enforcement |
 | **Fine-Tuning Pipeline** | QLoRA training on Google Gemma with 32+ training examples, evaluation suite, Ollama Modelfile deployment |
 | **Docker Orchestration** | 4-node docker-compose with shared Ollama sidecar, persistent volumes, bridge networking |
-| **Comprehensive Tests** | 18 test files, 150+ assertions covering schema validation, vector clocks, workflow lifecycle, role enforcement, architectural repair, distributed handoffs, and replication |
+| **Automated Checks** | Node unit tests, a two-node replication smoke check, and a separate performance benchmark |
 
 ---
 
@@ -169,7 +169,7 @@ agentic-mesh/
 │       ├── AgentActivityPanel.jsx     # Agent activity panel (executor view)
 │       └── main.jsx                  # React entry point
 │
-├── test/                             # 18 test files, 150+ assertions
+├── test/                             # Unit tests, integration smoke check, and benchmark
 │   ├── architectural-repair.test.js  # Section 21 invariant enforcement tests
 │   ├── collaborative-workflow.test.js# Multi-agent collaboration & delegation tests
 │   ├── distributed-workflow.test.js  # Distributed handoffs & rollback tests
@@ -577,11 +577,14 @@ All endpoints served on `WS_PORT` (default `3004`):
 ## 🧪 Automated Testing
 
 ```bash
-# Run full test suite (18 test files, 150+ assertions)
+# Run Node unit tests (*.test.js files)
 npm test
 
 # End-to-end two-node smoke test
 npm run demo:smoke
+
+# Performance benchmark (separate from npm test)
+node test/benchmark-metrics.js
 
 # Linting
 npm run lint
@@ -611,8 +614,8 @@ npm run build:executor-dashboard
 | `workflow-security-and-replication.test.js` | Auth + role + replication combined |
 | `workflow-migrations.test.js` | Schema migration idempotency |
 | `model-validator.test.js` | LLM plan validation against schemas |
-| `two-node-smoke.js` | E2E multi-node integration test |
-| `benchmark-metrics.js` | Performance benchmarks |
+| `two-node-smoke.js` | E2E multi-node integration test (`npm run demo:smoke`) |
+| `benchmark-metrics.js` | Performance benchmark (`node test/benchmark-metrics.js`) |
 
 ---
 
