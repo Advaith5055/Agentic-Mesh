@@ -60,7 +60,10 @@ export class OllamaClient {
     for (let attempt = 1; attempt <= this.maxRetries + 1; attempt++) {
       const started = performance.now();
       try {
-        const result = await this.#chatOnce({ messages, schema, temperature });
+        // At temperature 0 an identical retry returns the identical bad reply, so retries
+        // after a malformed answer sample slightly more freely.
+        const t = attempt > 1 && lastError?.code === 'MALFORMED_RESPONSE' ? Math.max(temperature, 0.3) : temperature;
+        const result = await this.#chatOnce({ messages, schema, temperature: t });
         const latencyMs = Math.round(performance.now() - started);
         this.onCall?.({ purpose, taskId, attempt, ok: true, latencyMs, promptTokens: result.promptTokens, completionTokens: result.completionTokens, model: this.model });
         return { ...result, latencyMs, attempts: attempt };
@@ -119,6 +122,12 @@ export class OllamaClient {
     }
     const text = body?.message?.content ?? '';
     const json = extractJson(text);
+    if (!json && body?.done_reason === 'length') {
+      throw new ModelError(
+        'MODEL_TRUNCATED',
+        `The model's answer was cut off at ${this.numPredict} tokens (it may have been repeating itself). Try a shorter or simpler request.`,
+      );
+    }
     if (!json) {
       throw new ModelError('MALFORMED_RESPONSE', 'The model reply did not contain a JSON object', { retryable: true });
     }

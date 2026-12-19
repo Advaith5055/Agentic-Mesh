@@ -98,3 +98,38 @@ test('context stays small: large inventories send only relevant and recent items
   assert.match(ctx.text, /TEA-01/);
   assert.match(ctx.text, /showing 40 of 121/);
 });
+
+test('model output is cleaned deterministically: no-op updates, repeats and out-of-scope supplier links are removed', async () => {
+  const node = makeNode({
+    modelReplies: [{
+      summary: 'x',
+      operations: [
+        { op: 'INSERT', table: 'categories', data: { name: 'Bakery' } },
+        { op: 'INSERT', table: 'items', data: { name: 'Loaf', sku: 'BRD-01', price: 3.75, stock: 15, category: 'Bakery' } },
+        { op: 'UPDATE', table: 'items', where: { sku: 'TEA-01' } },
+        { op: 'UPDATE', table: 'items', where: { category: 'Beverages' }, data: { price: { $mul: 1.1 } } },
+        { op: 'UPDATE', table: 'items', where: { category: 'Beverages' }, data: { price: { $mul: 1.1 } } },
+        { op: 'INSERT', table: 'item_suppliers', data: { item_sku: 'BRD-01', supplier: 'Acme Foods' } },
+      ],
+    }],
+  });
+  seed(node);
+  commitIntent({ db: node.db, replicator: node.replicator }, [{ op: 'INSERT', table: 'suppliers', data: { name: 'Acme Foods' } }]);
+  const plan = await node.planner.plan('Add a Bakery category with a loaf BRD-01 at 3.75 and make beverages 10% dearer');
+  assert.deepEqual(plan.steps.map((s) => `${s.op.op} ${s.op.table}`), ['INSERT categories', 'INSERT items', 'UPDATE items']);
+  assert.equal(plan.steps[2].op.data.price, 4.95, 'price raised once, not twice');
+  const notes = node.activity.list().filter((e) => e.type === 'AGENT_CHAT_MESSAGE').map((e) => e.message).join(' | ');
+  assert.match(notes, /changed nothing/);
+  assert.match(notes, /repeated/);
+  assert.match(notes, /supplier step/);
+});
+
+test('supplier steps are kept when the request names the supplier', async () => {
+  const node = makeNode({
+    modelReplies: [{ summary: 'x', operations: [{ op: 'INSERT', table: 'item_suppliers', data: { item_sku: 'TEA-01', supplier: 'Acme Foods' } }] }],
+  });
+  seed(node);
+  commitIntent({ db: node.db, replicator: node.replicator }, [{ op: 'INSERT', table: 'suppliers', data: { name: 'Acme Foods' } }]);
+  const plan = await node.planner.plan('Green tea now comes from Acme Foods');
+  assert.equal(plan.steps.length, 1);
+});

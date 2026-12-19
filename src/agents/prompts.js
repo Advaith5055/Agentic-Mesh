@@ -5,25 +5,60 @@
  */
 import { PLANNER_SCHEMA_TEXT } from '../db/schema.js';
 
+const str = { type: 'string' };
+const relative = {
+  anyOf: [
+    { type: 'number' },
+    { type: 'object', properties: { $mul: { type: 'number' } }, required: ['$mul'], additionalProperties: false },
+    { type: 'object', properties: { $add: { type: 'number' } }, required: ['$add'], additionalProperties: false },
+  ],
+};
+
+/**
+ * JSON schema passed to Ollama's `format`. Ollama turns it into a grammar, so the model can only
+ * emit these keys, each at most once. That stops the repetition loops small models fall into
+ * with free-form objects (e.g. "where": {"sku": ..., "sku": ..., ...}).
+ */
 export const PLAN_SCHEMA = {
   type: 'object',
   properties: {
-    summary: { type: 'string' },
+    summary: str,
     operations: {
       type: 'array',
+      maxItems: 12,
       items: {
         type: 'object',
         properties: {
           op: { type: 'string', enum: ['INSERT', 'UPDATE', 'DELETE'] },
           table: { type: 'string', enum: ['categories', 'items', 'suppliers', 'item_suppliers'] },
-          data: { type: 'object' },
-          where: { type: 'object' },
+          where: {
+            type: 'object',
+            properties: { sku: str, name: str, category: str, item_sku: str, supplier: str },
+            additionalProperties: false,
+          },
+          data: {
+            type: 'object',
+            properties: {
+              name: str,
+              sku: str,
+              price: relative,
+              stock: relative,
+              category: str,
+              description: str,
+              contact_email: str,
+              item_sku: str,
+              supplier: str,
+            },
+            additionalProperties: false,
+          },
         },
         required: ['op', 'table'],
+        additionalProperties: false,
       },
     },
   },
   required: ['summary', 'operations'],
+  additionalProperties: false,
 };
 
 export const PLANNER_SYSTEM_PROMPT = `You convert inventory requests into JSON database operations. You never write SQL.
@@ -35,18 +70,22 @@ Reply with JSON only: {"summary": "<one short sentence>", "operations": [ ... ]}
 Each operation is {"op": "INSERT"|"UPDATE"|"DELETE", "table": "<table>", "data": {...}, "where": {...}}
 
 Rules:
-- INSERT uses "data". UPDATE uses "where" and "data". DELETE uses "where".
+- INSERT uses "data". DELETE uses "where". Every UPDATE needs both "where" and "data".
 - In "where", find items by "sku", and categories and suppliers by "name".
+- To change every item in a category, use "where": {"category": "<category name>"}.
+- To link an item to a supplier, INSERT into item_suppliers {"item_sku": "<sku>", "supplier": "<supplier name>"}.
 - Give an item's category by name: "category": "<category name>".
 - If a category or supplier does not exist yet, INSERT it before the rows that use it.
 - For relative changes write {"$mul": 1.1} (10% more) or {"$add": -5} (5 less).
 - Prices are numbers greater than 0. Stock is a whole number, 0 or more.
 - If the request only asks a question or needs no change, answer it in "summary" and return "operations": [].
+- Do only what the request asks. Never add rows, links or changes the request does not mention.
+- Never repeat the same operation.
 - Do not invent ids. Do not include id or created_at.`;
 
 const EXAMPLES = [
   {
-    user: 'Existing data:\nCategories: Beverages\nSuppliers: none\nItems (sku: name, price, stock): TEA-01: Green Tea, 4.5, 10\n\nRequest: Add a Snacks category with Salted Peanuts (SKU NUT-01) at 2.99, 40 in stock, and make green tea 10% cheaper',
+    user: 'Existing data:\nCategories: Beverages (1 item)\nSuppliers: none\nItems (sku: name, price, stock): TEA-01: Green Tea, 4.5, 10\n\nRequest: Add a Snacks category with Salted Peanuts (SKU NUT-01) at 2.99, 40 in stock, and make green tea 10% cheaper',
     assistant: {
       summary: 'Create Snacks with Salted Peanuts and lower the price of Green Tea by 10%.',
       operations: [
@@ -57,7 +96,17 @@ const EXAMPLES = [
     },
   },
   {
-    user: 'Existing data:\nCategories: Beverages\nSuppliers: Acme Foods\nItems (sku: name, price, stock): TEA-01: Green Tea, 4.5, 10\n\nRequest: Which supplier do we have?',
+    user: 'Existing data:\nCategories: Beverages (1 item), Snacks (2 items)\nSuppliers: Acme Foods\nItems (sku: name, price, stock): CHP-01: Potato Chips, 1.5, 20; NUT-02: Cashews, 6, 8; TEA-01: Green Tea, 4.5, 10\n\nRequest: Make all snacks 5% cheaper and link cashews to Acme Foods',
+    assistant: {
+      summary: 'Lower every snack price by 5% and record Acme Foods as the cashew supplier.',
+      operations: [
+        { op: 'UPDATE', table: 'items', where: { category: 'Snacks' }, data: { price: { $mul: 0.95 } } },
+        { op: 'INSERT', table: 'item_suppliers', data: { item_sku: 'NUT-02', supplier: 'Acme Foods' } },
+      ],
+    },
+  },
+  {
+    user: 'Existing data:\nCategories: Beverages (1 item)\nSuppliers: Acme Foods\nItems (sku: name, price, stock): TEA-01: Green Tea, 4.5, 10\n\nRequest: Which supplier do we have?',
     assistant: { summary: 'There is one supplier: Acme Foods.', operations: [] },
   },
 ];
@@ -66,7 +115,10 @@ const MAX_ITEMS = 40;
 
 /** Builds the "Existing data" block: all categories/suppliers (capped) and relevant items. */
 export function buildContext(db, prompt) {
-  const categories = db.prepare('SELECT name FROM categories ORDER BY name LIMIT 60').all().map((r) => r.name);
+  const categories = db
+    .prepare('SELECT c.name, (SELECT COUNT(*) FROM items i WHERE i.category_id = c.id) AS n FROM categories c ORDER BY c.name LIMIT 60')
+    .all()
+    .map((r) => `${r.name} (${r.n} item${r.n === 1 ? '' : 's'})`);
   const suppliers = db.prepare('SELECT name FROM suppliers ORDER BY name LIMIT 40').all().map((r) => r.name);
   const totalItems = db.prepare('SELECT COUNT(*) AS n FROM items').get().n;
 

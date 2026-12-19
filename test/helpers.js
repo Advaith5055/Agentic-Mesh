@@ -1,4 +1,5 @@
 import { openDatabase } from '../src/db/database.js';
+import { loadConfig } from '../src/config.js';
 import { Replicator } from '../src/mesh/replication.js';
 import { resolveIntent } from '../src/db/resolver.js';
 import { ActivityLog } from '../src/agents/activity.js';
@@ -71,5 +72,25 @@ export function mockClient(replies) {
       return { json: next, text: JSON.stringify(next), latencyMs: 5, promptTokens: 100, completionTokens: 20, attempts: 1 };
     },
   };
+}
+
+
+/** Node config for tests: fast timers, a shared secret and an Ollama host that is never contacted. */
+export function testConfig(nodeId, role, extra = {}) {
+  return loadConfig(
+    {
+      NODE_ID: nodeId,
+      NODE_ROLE: role,
+      MESH_SECRET: 'shared-test-secret',
+      HEARTBEAT_MS: '100',
+      SYNC_INTERVAL_MS: '300',
+      PEER_ONLINE_MS: '1000',
+      PEER_OFFLINE_MS: '2000',
+      OLLAMA_HEALTH_INTERVAL_MS: '600000',
+      OLLAMA_HOST: 'http://127.0.0.1:9', // never contacted: tests use a mock model
+      ...extra,
+    },
+    { readEnvFiles: false },
+  );
 }
 
