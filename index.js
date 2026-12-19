@@ -49,6 +49,12 @@ try {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   // Windows: Ctrl+Break and closing the console window
   process.on('SIGBREAK', () => shutdown('SIGBREAK'));
+  // scripts/mesh.mjs asks its children to stop over IPC, because Windows has no SIGTERM
+  // for child processes (kill() there ends the process without running these handlers).
+  process.on('message', (message) => {
+    if (message === 'shutdown') shutdown('launcher shutdown');
+  });
+  process.on('disconnect', () => shutdown('launcher exit'));
 } catch (error) {
   logger.error(error.message);
   process.exit(1);

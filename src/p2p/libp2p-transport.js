@@ -134,11 +134,14 @@ export class Libp2pTransport extends EventEmitter {
       .catch((error) => this.logger?.debug(`Publish on ${topic} failed: ${error.message}`));
   }
 
+  /** One entry per connected peer. Two nodes that dial each other at once hold two connections. */
   connections() {
-    return (this.node?.getConnections() ?? []).map((c) => ({
-      peerId: c.remotePeer.toString(),
-      address: c.remoteAddr.toString(),
-    }));
+    const byPeer = new Map();
+    for (const c of this.node?.getConnections() ?? []) {
+      const peerId = c.remotePeer.toString();
+      if (!byPeer.has(peerId)) byPeer.set(peerId, { peerId, address: c.remoteAddr.toString() });
+    }
+    return [...byPeer.values()];
   }
 
   multiaddrs() {

@@ -161,7 +161,36 @@ export function buildPlannerMessages(contextText, prompt) {
   return messages;
 }
 
+/** A short, concrete hint per error kind; small models fix a named field far more reliably. */
+function repairHint(error) {
+  const field = error.field ?? '';
+  if (field === 'category_id') return 'give the item "category": "<category name>" (an existing category, or one this plan inserts first)';
+  if (field === 'item_id') return 'use "item_sku" with the SKU of an existing item, or one this plan inserts first';
+  if (field === 'supplier_id') return 'use "supplier" with the name of an existing supplier, or one this plan inserts first';
+  switch (error.code) {
+    case 'UNIQUE':
+    case 'DUPLICATE_KEY':
+      return 'that value already exists; use UPDATE on the existing row or choose a new value';
+    case 'NOT_FOUND':
+      return 'match an existing row by its exact sku or name from the inventory list';
+    case 'UNKNOWN_COLUMN':
+      return 'use only the fields shown in the examples';
+    default:
+      return null;
+  }
+}
+
 export function buildRepairMessage(errors) {
-  const list = errors.slice(0, 6).map((e) => `- step ${e.step + 1}: ${e.message}`).join('\n');
-  return `That plan failed validation:\n${list}\nReturn the corrected JSON only, same format.`;
+  const list = errors
+    .slice(0, 6)
+    .map((e) => {
+      const hint = repairHint(e);
+      return `- step ${e.step + 1}: ${e.message}${hint ? ` (fix: ${hint})` : ''}`;
+    })
+    .join('\n');
+  return (
+    `That plan failed validation:\n${list}\n` +
+    'Fix only these problems and keep every other operation. Do not return an empty operations list. ' +
+    'Return the corrected JSON only, same format.'
+  );
 }

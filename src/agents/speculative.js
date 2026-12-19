@@ -43,7 +43,7 @@ export function speculativeValidate(db, intents, { maxSteps = 12 } = {}) {
       for (const r of resolved) {
         const check = validateOperation(db, r.op);
         if (!check.ok) {
-          errors.push(...check.errors.map((e) => ({ step: i, code: e.code, message: e.message })));
+          errors.push(...check.errors.map((e) => ({ step: i, code: e.code, field: e.field, message: e.message })));
           failed = true;
           break;
         }

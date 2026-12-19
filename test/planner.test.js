@@ -122,6 +122,7 @@ test('model output is cleaned deterministically: no-op updates, repeats and out-
   assert.match(notes, /changed nothing/);
   assert.match(notes, /repeated/);
   assert.match(notes, /supplier step/);
+  assert.match(notes, /Removed 1 repeated operation /, 'repeat and scope removals are counted separately');
 });
 
 test('supplier steps are kept when the request names the supplier', async () => {
@@ -132,4 +133,37 @@ test('supplier steps are kept when the request names the supplier', async () => 
   commitIntent({ db: node.db, replicator: node.replicator }, [{ op: 'INSERT', table: 'suppliers', data: { name: 'Acme Foods' } }]);
   const plan = await node.planner.plan('Green tea now comes from Acme Foods');
   assert.equal(plan.steps.length, 1);
+});
+
+test('a new item with no category joins the one category the same plan adds', async () => {
+  // Real qwen2.5-coder:1.5b output on an empty database (seen during the dashboard check).
+  const node = makeNode({
+    modelReplies: [{
+      summary: 'Create Bakery with Sourdough Loaf',
+      operations: [
+        { op: 'INSERT', table: 'categories', data: { name: 'Bakery' } },
+        { op: 'INSERT', table: 'items', data: { name: 'Sourdough Loaf', sku: 'BRD-01', price: 3.75, stock: 15 } },
+      ],
+    }],
+  });
+  const plan = await node.planner.plan('Add a Bakery category with Sourdough Loaf (SKU BRD-01) at 3.75, 15 in stock');
+  assert.equal(node.client.calls.length, 1, 'no repair round needed');
+  assert.equal(plan.steps[1].op.data.category_id, plan.steps[0].op.data.id);
+  assert.ok(node.activity.list().some((e) => e.type === 'AGENT_CHAT_MESSAGE' && /category this plan adds/.test(e.message)));
+});
+
+test('the missing category is not guessed when the plan adds none or several', async () => {
+  const node = makeNode({
+    modelReplies: [
+      { summary: 'x', operations: [{ op: 'INSERT', table: 'items', data: { name: 'Loaf', sku: 'BRD-01', price: 3.75 } }] },
+      { summary: 'y', operations: [{ op: 'INSERT', table: 'items', data: { name: 'Loaf', sku: 'BRD-01', price: 3.75, category: 'Beverages' } }] },
+    ],
+  });
+  seed(node);
+  const plan = await node.planner.plan('Add a loaf BRD-01 at 3.75');
+  assert.equal(node.client.calls.length, 2, 'went to the repair round');
+  const repair = node.client.calls[1].messages.at(-1).content;
+  assert.match(repair, /"category": "<category name>"/, 'repair message names the field to fix');
+  assert.match(repair, /Do not return an empty operations list/);
+  assert.equal(plan.summary, 'y');
 });

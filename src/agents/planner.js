@@ -86,31 +86,7 @@ export class Planner {
 
       const raw = Array.isArray(reply.json.operations) ? reply.json.operations : Array.isArray(reply.json) ? reply.json : null;
       const summary = typeof reply.json.summary === 'string' ? reply.json.summary.slice(0, 500) : null;
-      const withoutNoOps = raw ? dropNoOps(raw) : null;
-      const deduped = withoutNoOps ? dropDuplicates(withoutNoOps) : null;
-      const operations = deduped ? this.#keepInScope(deduped, prompt) : null;
-      if (deduped && operations.length < deduped.length) {
-        const n = deduped.length - operations.length;
-        this.activity.record(
-          ActivityType.AGENT_CHAT_MESSAGE,
-          `Removed ${n} supplier step${n === 1 ? '' : 's'} the request did not ask for`,
-          { taskId, level: 'warn' },
-        );
-      }
-      if (raw && withoutNoOps.length < raw.length) {
-        const n = raw.length - withoutNoOps.length;
-        this.activity.record(ActivityType.AGENT_CHAT_MESSAGE, `Ignored ${n} update${n === 1 ? '' : 's'} from the model that changed nothing`, {
-          taskId,
-          level: 'warn',
-        });
-      }
-      if (withoutNoOps && operations.length < withoutNoOps.length) {
-        const n = withoutNoOps.length - operations.length;
-        this.activity.record(ActivityType.AGENT_CHAT_MESSAGE, `Removed ${n} repeated operation${n === 1 ? '' : 's'} from the model's plan`, {
-          taskId,
-          level: 'warn',
-        });
-      }
+      const operations = raw ? this.#clean(raw, prompt, taskId) : null;
       if (round > 0 && operations && operations.length === 0) {
         throw new PlanError('The model could not produce a valid plan for this request. Try rewording it.', { errors: lastErrors });
       }
@@ -141,6 +117,28 @@ export class Planner {
       `The model's plan did not pass validation: ${lastErrors.map((e) => e.message).join('; ')}`,
       { errors: lastErrors },
     );
+  }
+
+  /**
+   * Deterministic clean-up of the model's operations before validation. Every change is logged
+   * to the activity feed so the person approving the plan can see what was adjusted and why.
+   */
+  #clean(raw, prompt, taskId) {
+    const note = (message) => this.activity.record(ActivityType.AGENT_CHAT_MESSAGE, message, { taskId, level: 'warn' });
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    const withoutNoOps = dropNoOps(raw);
+    if (withoutNoOps.length < raw.length) note(`Ignored ${plural(raw.length - withoutNoOps.length, 'update')} from the model that changed nothing`);
+
+    const deduped = dropDuplicates(withoutNoOps);
+    if (deduped.length < withoutNoOps.length) note(`Removed ${plural(withoutNoOps.length - deduped.length, 'repeated operation')} from the model's plan`);
+
+    const inScope = this.#keepInScope(deduped, prompt);
+    if (inScope.length < deduped.length) note(`Removed ${plural(deduped.length - inScope.length, 'supplier step')} the request did not ask for`);
+
+    const { operations, attached } = attachNewCategory(inScope);
+    if (attached.length) note(`Put ${plural(attached.length, 'new item')} in the category this plan adds (“${attached[0].category}”); the model left the category out`);
+    return operations;
   }
 
   /**
@@ -192,6 +190,29 @@ function dropNoOps(operations) {
     const data = op?.data ?? op?.values ?? op?.set;
     return !(kind === 'UPDATE' && (!data || typeof data !== 'object' || Object.keys(data).length === 0));
   });
+}
+
+const isTable = (op, ...names) => names.includes(String(op?.table ?? '').toLowerCase());
+const isInsert = (op) => String(op?.op ?? op?.operation ?? '').toUpperCase() === 'INSERT';
+
+/**
+ * Small models often add a category and an item in one plan but forget to say which category the
+ * item belongs to. When the plan adds exactly one category, a new item with no category can only
+ * reasonably mean that one. Anything less clear-cut is left for validation and the repair round.
+ */
+function attachNewCategory(operations) {
+  const added = operations.filter((op) => isInsert(op) && isTable(op, 'categories', 'category') && typeof op.data?.name === 'string');
+  if (added.length !== 1) return { operations, attached: [] };
+  const category = added[0].data.name;
+  const attached = [];
+  const result = operations.map((op) => {
+    if (!isInsert(op) || !isTable(op, 'items', 'item') || !op.data || typeof op.data !== 'object') return op;
+    const d = op.data;
+    if (d.category !== undefined || d.category_name !== undefined || d.category_id !== undefined) return op;
+    attached.push({ item: d.name, category });
+    return { ...op, data: { ...d, category } };
+  });
+  return { operations: result, attached };
 }
 
 /** Exact repeats (same op, table, where and data) would apply a change twice, e.g. +10% twice. */
