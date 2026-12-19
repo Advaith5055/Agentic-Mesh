@@ -1,6 +1,12 @@
 import { openDatabase } from '../src/db/database.js';
 import { Replicator } from '../src/mesh/replication.js';
 import { resolveIntent } from '../src/db/resolver.js';
+import { ActivityLog } from '../src/agents/activity.js';
+import { AuditLog } from '../src/mesh/audit.js';
+import { TaskService } from '../src/mesh/workflow.js';
+import { Planner } from '../src/agents/planner.js';
+
+export const SECRET = 'test-secret';
 
 export function makeReplica(nodeId) {
   const db = openDatabase(':memory:');
@@ -10,15 +16,13 @@ export function makeReplica(nodeId) {
 
 /** Resolve intent ops against the node's own DB and commit them locally. */
 export function commitIntent(replica, intents) {
-  const ops = [];
-  replica.db.transaction(() => {
-    for (const intent of intents) {
-      for (const { op } of resolveIntent(replica.db, intent)) {
-        ops.push(op);
-      }
-    }
-  })();
-  return replica.replicator.commitLocal(ops);
+  // Resolve each intent after the previous one is committed so later steps can see earlier rows.
+  const envelopes = [];
+  for (const intent of intents) {
+    const ops = resolveIntent(replica.db, intent).map((r) => r.op);
+    envelopes.push(...replica.replicator.commitLocal(ops));
+  }
+  return envelopes;
 }
 
 export const seedCategory = (replica, name = 'Beverages') =>
@@ -36,3 +40,36 @@ export async function waitFor(predicate, { timeout = 5000, interval = 20, messag
   }
   throw new Error(`Timed out waiting for ${message}`);
 }
+
+/** A full set of node services on an in-memory database with a scripted model. */
+export function makeNode({ nodeId = 'alpha', role = 'peer', modelReplies = [], options = {} } = {}) {
+  const db = openDatabase(':memory:');
+  const replicator = new Replicator({ db, nodeId });
+  const activity = new ActivityLog({ db, nodeId, role });
+  const audit = new AuditLog({ db, nodeId });
+  const client = mockClient(modelReplies);
+  const planner = new Planner({ db, client, activity, maxSteps: 12 });
+  const published = [];
+  const tasks = new TaskService({
+    db, nodeId, role, secret: SECRET, replicator, activity, audit, planner,
+    publish: (m) => published.push(m),
+    options: { autoExecuteOnApprove: false, ...options },
+  });
+  return { db, replicator, activity, audit, tasks, planner, client, published, nodeId };
+}
+
+export function mockClient(replies) {
+  const queue = [...replies];
+  return {
+    model: 'mock-model',
+    calls: [],
+    async chatJson(args) {
+      this.calls.push(args);
+      const next = queue.shift();
+      if (!next) throw new Error('mock model has no reply queued');
+      if (next instanceof Error) throw next;
+      return { json: next, text: JSON.stringify(next), latencyMs: 5, promptTokens: 100, completionTokens: 20, attempts: 1 };
+    },
+  };
+}
+
