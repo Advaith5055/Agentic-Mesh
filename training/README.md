@@ -108,7 +108,7 @@ The script produces a comprehensive scorecard:
 - **Raw JSON Syntax %**: Measures outputs that parse directly as JSON.
 - **Recovered JSON %**: Measures outputs where a JSON array was extracted from surrounding text. Schema and reference checks also use recovered plans.
 - **Schema Compliant Plans %**: Verifies operations and tables are allowed and required insert fields are present.
-- **Reference Plan Match %**: In live mode, checks whether the model produced the expected operations and values. JSON object key order and whitespace do not affect this exact-match score.
+- **Reference Plan Match %**: In live mode, checks whether the model produced the expected operations and values. JSON object key order, whitespace, and equivalent numbers such as `75` and `75.00` do not affect the match. Operation order still matters.
 
 ---
 

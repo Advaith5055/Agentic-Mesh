@@ -90,8 +90,17 @@ def validate_operations(ops):
 
 
 def canonicalize_plan(plan):
-    """Serialize a plan so JSON object key order and whitespace do not affect comparison."""
-    return json.dumps(plan, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """Normalize JSON formatting and equivalent integer-valued numbers for comparison."""
+    def normalize(value):
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, dict):
+            return {key: normalize(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        return value
+
+    return json.dumps(normalize(plan), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 if sys.stdout.encoding != 'utf-8':
