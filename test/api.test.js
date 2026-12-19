@@ -121,7 +121,9 @@ test('input errors: empty prompt 400, unknown task 404, bad JSON 400', async () 
 test('MESH_API_KEY protects actions but not reads', async () => {
   const { running, call, base } = await boot('peer', [], { MESH_API_KEY: 'k3y' });
   try {
-    assert.equal((await call('GET', '/api/status')).status, 200);
+    const status = await call('GET', '/api/status');
+    assert.equal(status.status, 200);
+    assert.equal(status.body.api_key_required, true, 'dashboards use this to show the key field');
     assert.equal((await call('POST', '/api/tasks', { prompt: 'x' })).status, 401);
     const res = await fetch(`${base}/api/mutations`, {
       method: 'POST',

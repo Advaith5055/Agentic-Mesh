@@ -167,3 +167,45 @@ test('the missing category is not guessed when the plan adds none or several', a
   assert.match(repair, /Do not return an empty operations list/);
   assert.equal(plan.summary, 'y');
 });
+
+test('an item looked up by the wrong field is matched only when that is unambiguous', async () => {
+  // Real qwen2.5-coder:1.5b output: a SKU placed in "name".
+  const node = makeNode({
+    modelReplies: [{
+      summary: 'x',
+      operations: [{ op: 'UPDATE', table: 'items', where: { name: 'TEA-01' }, data: { name: 'Sencha' } }],
+    }],
+  });
+  seed(node);
+  const plan = await node.planner.plan('Rename TEA-01 to Sencha');
+  assert.equal(node.client.calls.length, 1);
+  assert.match(plan.steps[0].description, /TEA-01/);
+  assert.ok(node.activity.list().some((e) => /only exists as a SKU/.test(e.message)));
+
+  // A value that is a real item name is never re-pointed at a SKU.
+  const other = makeNode({ modelReplies: [{ summary: 'x', operations: [{ op: 'UPDATE', table: 'items', where: { name: 'Green Tea' }, data: { stock: 3 } }] }] });
+  seed(other);
+  assert.equal((await other.planner.plan('Set green tea stock to 3')).steps.length, 1);
+  assert.ok(!other.activity.list().some((e) => /only exists as/.test(e.message)));
+});
+
+test('a repair that only re-sends the fixed step keeps the steps that already passed', async () => {
+  // Real behaviour: the model corrected step 2 and silently dropped step 1.
+  const node = makeNode({
+    modelReplies: [
+      {
+        summary: 'x',
+        operations: [
+          { op: 'UPDATE', table: 'items', where: { category: 'Beverages' }, data: { price: { $mul: 1.1 } } },
+          { op: 'UPDATE', table: 'items', where: { sku: 'NOPE-1' }, data: { name: 'House Tea' } },
+        ],
+      },
+      { summary: 'y', operations: [{ op: 'UPDATE', table: 'items', where: { sku: 'TEA-01' }, data: { name: 'House Tea' } }] },
+    ],
+  });
+  seed(node);
+  const plan = await node.planner.plan('Make beverages 10% dearer and rename the tea to House Tea');
+  assert.equal(node.client.calls.length, 2);
+  assert.deepEqual(plan.steps.map((s) => Object.keys(s.op.data).filter((k) => k !== 'updated_at')[0]), ['price', 'name']);
+  assert.ok(node.activity.list().some((e) => /kept the 1 other step/.test(e.message)));
+});

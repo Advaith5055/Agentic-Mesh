@@ -39,7 +39,7 @@ export function saveNodeUrl(app, url) {
 
 export const getOperator = () => localStorage.getItem(STORAGE.operator) || '';
 export const setOperator = (name) => localStorage.setItem(STORAGE.operator, name.trim().slice(0, 60));
-const getApiKey = () => sessionStorage.getItem(STORAGE.apiKey) || '';
+export const getApiKey = () => sessionStorage.getItem(STORAGE.apiKey) || '';
 export const setApiKey = (key) => (key ? sessionStorage.setItem(STORAGE.apiKey, key) : sessionStorage.removeItem(STORAGE.apiKey));
 
 export function createApi(baseUrl) {
@@ -65,7 +65,11 @@ export function createApi(baseUrl) {
     }
     if (!res.ok) {
       const e = data?.error ?? {};
-      throw new ApiError(res.status, e.code ?? `HTTP_${res.status}`, e.message ?? `Request failed (HTTP ${res.status})`, e.details);
+      const message =
+        e.code === 'API_KEY_REQUIRED'
+          ? `${getApiKey() ? 'The API key is not accepted' : 'This node needs its API key for changes'}. Enter it under “API key” in the sidebar.`
+          : e.message ?? `Request failed (HTTP ${res.status})`;
+      throw new ApiError(res.status, e.code ?? `HTTP_${res.status}`, message, e.details);
     }
     return data;
   }

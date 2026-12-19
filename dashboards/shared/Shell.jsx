@@ -3,7 +3,7 @@ import { Menu } from 'lucide-react';
 import { useMesh } from './store.jsx';
 import { useRoute } from './router.js';
 import { MeshMark, Notice, ROLE_LABELS } from './ui.jsx';
-import { getOperator, saveNodeUrl, setOperator } from './api.js';
+import { getApiKey, getOperator, saveNodeUrl, setApiKey, setOperator } from './api.js';
 
 const CONNECTION_TEXT = {
   connecting: 'Connecting…',
@@ -168,6 +168,31 @@ function SidebarFoot({ app, status, connection, baseUrl }) {
           placeholder="e.g. Lab operator…"
         />
       </label>
+      {status?.api_key_required && <ApiKeyField />}
     </div>
+  );
+}
+
+/** Shown only when the node sets MESH_API_KEY. Kept for this browser tab only (sessionStorage). */
+function ApiKeyField() {
+  const [key, setKey] = useState(getApiKey());
+  return (
+    <label>
+      API key (this node requires one for changes)
+      <input
+        className="input"
+        name="api-key"
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        value={key}
+        onChange={(e) => {
+          setKey(e.target.value);
+          setApiKey(e.target.value.trim());
+        }}
+        aria-invalid={!key || undefined}
+        placeholder="MESH_API_KEY value…"
+      />
+    </label>
   );
 }

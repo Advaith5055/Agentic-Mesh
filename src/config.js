@@ -113,6 +113,9 @@ export function loadConfig(overrides = {}, { argv = process.argv, readEnvFiles =
     logLevel: env.LOG_LEVEL || 'info',
   };
 
-  config.usingDefaultSecret = config.mesh.secret === 'agentic-mesh-dev-secret';
+  // Warn (never refuse) when the secret is the built-in value, the example placeholder, or short.
+  const PLACEHOLDERS = ['agentic-mesh-dev-secret', 'replace-with-the-shared-secret'];
+  config.usingDefaultSecret = PLACEHOLDERS.includes(config.mesh.secret);
+  config.weakSecret = !config.usingDefaultSecret && config.mesh.secret.length < 16;
   return config;
 }

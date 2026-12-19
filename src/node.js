@@ -321,6 +321,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
   function status() {
     const warnings = [];
     if (config.usingDefaultSecret) warnings.push('MESH_SECRET is the development default. Set the same private value on every node.');
+    if (config.weakSecret) warnings.push('MESH_SECRET is shorter than 16 characters. Use a long random value on every node.');
     if (usesModel && monitor.status.error) warnings.push(monitor.status.error);
     return {
       node_id: nodeId,
@@ -334,6 +335,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       api_url: apiUrl(),
       platform: `${process.platform}-${process.arch}`,
       node_version: process.version,
+      api_key_required: Boolean(config.apiKey),
       p2p: {
         enabled: Boolean(net),
         peer_id: net?.peerId ?? null,

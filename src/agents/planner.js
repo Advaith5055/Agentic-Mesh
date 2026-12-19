@@ -29,10 +29,11 @@ export class Planner {
     Object.assign(this, { db, client, activity, maxSteps, logger });
   }
 
-  async plan(prompt, { taskId = null } = {}) {
+  /** skipTemplates is for the manual model check (scripts/check-ollama.mjs). */
+  async plan(prompt, { taskId = null, skipTemplates = false } = {}) {
     const started = performance.now();
 
-    const template = matchTemplate(this.db, prompt);
+    const template = skipTemplates ? null : matchTemplate(this.db, prompt);
     if (template) {
       const check = speculativeValidate(this.db, template.operations, { maxSteps: this.maxSteps });
       this.activity.record(ActivityType.TEMPLATE_MATCH, `Matched the "${template.template}" template; no model call needed`, {
@@ -57,6 +58,7 @@ export class Planner {
     const messages = buildPlannerMessages(context.text, prompt);
     let modelLatency = 0;
     let lastErrors = null;
+    let previous = null; // { operations, failedStep } from the round that failed validation
 
     for (let round = 0; round <= MAX_REPAIRS; round++) {
       let reply;
@@ -86,9 +88,17 @@ export class Planner {
 
       const raw = Array.isArray(reply.json.operations) ? reply.json.operations : Array.isArray(reply.json) ? reply.json : null;
       const summary = typeof reply.json.summary === 'string' ? reply.json.summary.slice(0, 500) : null;
-      const operations = raw ? this.#clean(raw, prompt, taskId) : null;
+      let operations = raw ? this.#clean(raw, prompt, taskId) : null;
       if (round > 0 && operations && operations.length === 0) {
         throw new PlanError('The model could not produce a valid plan for this request. Try rewording it.', { errors: lastErrors });
+      }
+      if (round > 0 && operations && previous && operations.length < previous.operations.length) {
+        operations = mergeRepair(previous, operations);
+        this.activity.record(
+          ActivityType.AGENT_CHAT_MESSAGE,
+          `The correction only returned the fixed step; kept the ${previous.operations.length - 1} other step(s) from the first plan around it`,
+          { taskId, level: 'warn' },
+        );
       }
       const check = operations
         ? speculativeValidate(this.db, operations, { maxSteps: this.maxSteps })
@@ -102,6 +112,7 @@ export class Planner {
       }
 
       lastErrors = check.errors;
+      previous = operations ? { operations, failedStep: check.errors[0]?.step ?? 0 } : null;
       if (round < MAX_REPAIRS) {
         this.activity.record(ActivityType.PLAN_REPAIR, 'Plan failed validation; asking the model to correct it once', {
           taskId,
@@ -136,9 +147,39 @@ export class Planner {
     const inScope = this.#keepInScope(deduped, prompt);
     if (inScope.length < deduped.length) note(`Removed ${plural(deduped.length - inScope.length, 'supplier step')} the request did not ask for`);
 
-    const { operations, attached } = attachNewCategory(inScope);
+    const { operations: withCategory, attached } = attachNewCategory(inScope);
     if (attached.length) note(`Put ${plural(attached.length, 'new item')} in the category this plan adds (“${attached[0].category}”); the model left the category out`);
+
+    const { operations, swapped } = this.#fixItemReferences(withCategory);
+    for (const s of swapped) note(`Step looked up item ${s.from} “${s.value}”, which only exists as ${s.to === 'sku' ? 'a SKU' : 'an item name'}; matched it by ${s.to}`);
     return operations;
+  }
+
+  /**
+   * Small models sometimes put a SKU in "name" (or a name in "sku") when matching an item.
+   * Only fixed when the value matches nothing in its own field and exactly one item in the other,
+   * so the result cannot point at a different row than the request meant.
+   */
+  #fixItemReferences(operations) {
+    const swapped = [];
+    const byName = this.db.prepare('SELECT COUNT(*) AS n FROM items WHERE name = ? COLLATE NOCASE');
+    const bySku = this.db.prepare('SELECT COUNT(*) AS n FROM items WHERE sku = ? COLLATE NOCASE');
+    const result = operations.map((op) => {
+      const where = op?.where;
+      if (!isTable(op, 'items', 'item') || !where || typeof where !== 'object') return op;
+      const keys = Object.keys(where);
+      if (keys.length !== 1 || typeof where[keys[0]] !== 'string') return op;
+      const [from] = keys;
+      const value = where[from];
+      const to = from === 'name' ? 'sku' : from === 'sku' ? 'name' : null;
+      if (!to) return op;
+      const own = (from === 'name' ? byName : bySku).get(value).n;
+      const other = (to === 'name' ? byName : bySku).get(value).n;
+      if (own !== 0 || other !== 1) return op;
+      swapped.push({ from, to, value });
+      return { ...op, where: { [to]: value } };
+    });
+    return { operations: result, swapped };
   }
 
   /**
@@ -213,6 +254,16 @@ function attachNewCategory(operations) {
     return { ...op, data: { ...d, category } };
   });
   return { operations: result, attached };
+}
+
+/**
+ * Validation stops at the first failing step, so every step before it passed. When the model's
+ * correction is shorter than the plan it corrects, it usually re-sent only the fixed step and
+ * dropped the rest; put the fix in place of the failing step and keep the other steps around it.
+ */
+function mergeRepair(previous, fixes) {
+  const { operations, failedStep } = previous;
+  return dropDuplicates([...operations.slice(0, failedStep), ...fixes, ...operations.slice(failedStep + 1)]);
 }
 
 /** Exact repeats (same op, table, where and data) would apply a change twice, e.g. +10% twice. */
