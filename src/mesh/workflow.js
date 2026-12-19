@@ -315,6 +315,23 @@ export class TaskService extends EventEmitter {
   }
 
   /** Retries dispatch for approved tasks that were waiting for an executor. */
+  /**
+   * Called at start-up. A task can only be EXECUTING on this node if the process stopped between
+   * marking it EXECUTING and its commit. The commit and the COMPLETED status are one transaction,
+   * so nothing from the plan was written: fail it so it can be retried instead of hanging.
+   */
+  recoverInterrupted() {
+    const stuck = this.list({ status: TaskStatus.EXECUTING }).filter((t) => t.executor_node === this.nodeId);
+    for (const task of stuck) {
+      const message = 'Execution was interrupted by a restart before it committed; no changes were written';
+      this.db.prepare("UPDATE task_steps SET status = 'rolled_back' WHERE task_id = ?").run(task.id);
+      this.#transition(task.id, TaskStatus.FAILED, { error: message, completed_at: nowIso() });
+      this.audit.append({ actor: 'system', action: 'TASK_FAILED', taskId: task.id, details: { error: message } });
+      this.activity.record(ActivityType.TASK_FAILED, message, { taskId: task.id, level: 'error' });
+    }
+    return stuck.length;
+  }
+
   retryPendingDispatch() {
     for (const id of [...this.pendingDispatch]) {
       try {

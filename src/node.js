@@ -409,11 +409,14 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       auditTimer.unref?.();
     }
     audit.append({ actor: 'system', action: 'NODE_STARTED', details: { role, version: VERSION } });
+    // Executions cut off by a stop are failed (nothing was committed), so they can be retried.
+    const interrupted = tasks.recoverInterrupted();
+    if (interrupted) logger.warn(`Marked ${interrupted} interrupted execution(s) as failed; no changes had been written`);
     // Resume approved tasks that were waiting for an executor before a restart.
     for (const task of tasks.list({ status: 'APPROVED' })) {
       if (task.origin_node === nodeId && !task.executor_node) tasks.pendingDispatch.add(task.id);
     }
-    // Tasks interrupted mid-plan by a restart are failed rather than left hanging.
+    // Requests that were still being planned when the node stopped are planned again.
     for (const task of tasks.list({ status: 'QUEUED' })) {
       if (task.origin_node === nodeId && can(role, 'plan')) {
         tasks.planTask(task.id).catch((e) => logger.warn('Re-planning failed', e.message));

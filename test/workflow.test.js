@@ -156,3 +156,22 @@ test('audit chain detects tampering', () => {
   node.db.prepare("UPDATE audit_events SET actor = 'mallory' WHERE action = 'A'").run();
   assert.equal(node.audit.verify().ok, false);
 });
+
+test('an execution cut off by a restart is failed at start-up, with nothing written', async () => {
+  const node = makeNode({
+    modelReplies: [{ summary: 'x', operations: [{ op: 'INSERT', table: 'categories', data: { name: 'Tools' } }] }],
+  });
+  const task = await plannedTask(node, 'Add a Tools category');
+  node.tasks.approve(task.id, { actor: 'tester' });
+  // Simulate a stop between "EXECUTING" and the commit.
+  node.db.prepare("UPDATE tasks SET status = 'EXECUTING', executor_node = ? WHERE id = ?").run(node.nodeId, task.id);
+
+  assert.equal(node.tasks.recoverInterrupted(), 1);
+  const after = node.tasks.get(task.id);
+  assert.equal(after.status, 'FAILED');
+  assert.match(after.error, /no changes were written/);
+  assert.ok(after.steps.every((s) => s.status === 'rolled_back'));
+  assert.equal(count(node.db, 'categories'), 0);
+  assert.equal(node.audit.verify().ok, true);
+  assert.equal(node.tasks.recoverInterrupted(), 0, 'idempotent');
+});
