@@ -4,7 +4,7 @@ Agentic Mesh — Evaluation and Benchmark Script
 Validates training/eval.jsonl targets or evaluates live Ollama plans against them.
 Offline mode checks only the reference dataset; it does not call a model.
 Computes:
-  - JSON Parse Validity %
+  - Raw JSON Parse Validity % and recovered JSON %
   - Basic Schema Compliance %
   - Exact Reference Plan Match % in live mode
 """
@@ -135,6 +135,7 @@ def main():
 
     total = len(lines)
     json_valid_count = 0
+    recovered_json_count = 0
     schema_valid_count = 0
     reference_match_count = 0
 
@@ -154,6 +155,7 @@ def main():
 
         # Check JSON parse validity
         parsed = None
+        recovered = False
         try:
             parsed = json.loads(output_text)
             json_valid = True
@@ -165,17 +167,22 @@ def main():
                 try:
                     parsed = json.loads(m.group(0))
                     json_valid = True
+                    recovered = True
                 except Exception:
                     json_valid = False
             else:
                 json_valid = False
 
         if json_valid:
-            json_valid_count += 1
+            if recovered:
+                recovered_json_count += 1
+                print("   [WARN] Extracted JSON from surrounding text")
+            else:
+                json_valid_count += 1
             schema_ok, errs = validate_operations(parsed)
             if schema_ok:
                 schema_valid_count += 1
-                print("   [PASS] Valid JSON & Schema Compliant")
+                print("   [PASS] Schema Compliant")
             else:
                 print(f"   [FAIL] Schema Violations: {'; '.join(errs)}")
 
@@ -193,7 +200,8 @@ def main():
     print("                    EVALUATION SCORECARD                        ")
     print("================================================================")
     print(f"Total Test Cases:       {total}")
-    print(f"Valid JSON Syntax:      {json_valid_count}/{total} ({json_valid_count/total*100:.1f}%)")
+    print(f"Raw JSON Syntax:        {json_valid_count}/{total} ({json_valid_count/total*100:.1f}%)")
+    print(f"Recovered JSON:         {recovered_json_count}/{total} ({recovered_json_count/total*100:.1f}%)")
     print(f"Schema Compliant Plans: {schema_valid_count}/{total} ({schema_valid_count/total*100:.1f}%)")
     if args.offline:
         print("Reference Plan Match:   N/A (offline mode validates target data only)")

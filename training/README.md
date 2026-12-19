@@ -105,7 +105,8 @@ python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-
 ```
 
 The script produces a comprehensive scorecard:
-- **Valid JSON Syntax %**: Verifies output parses as valid JSON.
+- **Raw JSON Syntax %**: Measures outputs that parse directly as JSON.
+- **Recovered JSON %**: Measures outputs where a JSON array was extracted from surrounding text. Schema and reference checks also use recovered plans.
 - **Schema Compliant Plans %**: Verifies operations and tables are allowed and required insert fields are present.
 - **Reference Plan Match %**: In live mode, checks whether the model produced the expected operations and values. JSON object key order and whitespace do not affect this exact-match score.
 
