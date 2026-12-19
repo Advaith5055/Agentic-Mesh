@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+!.env.*.example
+.playwright/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db

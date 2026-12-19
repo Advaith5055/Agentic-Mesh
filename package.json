@@ -1,0 +1,44 @@
+{
+  "name": "agentic-mesh",
+  "version": "2.0.0",
+  "description": "Masterless peer-to-peer relational database with local edge-AI planning, workflow governance and causal replication",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "mesh": "node scripts/mesh.mjs",
+    "dev:planner": "vite --config vite.planner.config.js",
+    "dev:executor": "vite --config vite.executor.config.js",
+    "build": "vite build --config vite.planner.config.js && vite build --config vite.executor.config.js",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "check:ollama": "node scripts/check-ollama.mjs",
+    "demo": "node scripts/demo.mjs"
+  },
+  "dependencies": {
+    "@chainsafe/libp2p-noise": "^17.0.0",
+    "@chainsafe/libp2p-yamux": "^8.0.1",
+    "@libp2p/crypto": "^5.2.1",
+    "@libp2p/gossipsub": "^17.2.7",
+    "@libp2p/identify": "^4.1.21",
+    "@libp2p/mdns": "^12.0.41",
+    "@libp2p/tcp": "^11.0.35",
+    "@multiformats/multiaddr": "^13.0.3",
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0",
+    "libp2p": "^3.5.6",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.4"
+  },
+  "allowScripts": {
+    "better-sqlite3": false
+  }
+}
