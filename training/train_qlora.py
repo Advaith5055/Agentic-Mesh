@@ -83,7 +83,24 @@ def main():
     print(f"LoRA Rank:        {args.lora_r} (alpha: {args.lora_alpha})")
     print("================================================================\n")
 
-    # 1. 4-bit Quantization Configuration (NF4)
+    # 1. Load and check datasets before allocating model resources.
+    print("Loading datasets...")
+    train_dataset = load_dataset("json", data_files=args.train_file, split="train")
+    eval_dataset = load_dataset("json", data_files=args.eval_file, split="train") if os.path.exists(args.eval_file) else None
+
+    if eval_dataset is not None:
+        shared_prompts = normalized_user_prompts(train_dataset) & normalized_user_prompts(eval_dataset)
+        if shared_prompts:
+            raise SystemExit(
+                "Error: normalized user prompts appear in both training and evaluation data. "
+                "Move duplicate prompts to one split so evaluation stays held out."
+            )
+
+    print(f"Loaded {len(train_dataset)} training examples.")
+    if eval_dataset:
+        print(f"Loaded {len(eval_dataset)} evaluation examples.")
+
+    # 2. 4-bit Quantization Configuration (NF4)
     bnb_config = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
@@ -91,13 +108,13 @@ def main():
         bnb_4bit_use_double_quant=True
     )
 
-    # 2. Load Tokenizer
+    # 3. Load Tokenizer
     print("Loading tokenizer...")
     tokenizer = AutoTokenizer.from_pretrained(args.model_id, trust_remote_code=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    # 3. Load Base Model in 4-bit
+    # 4. Load Base Model in 4-bit
     print(f"Loading base model '{args.model_id}' in 4-bit precision...")
     device_map = "auto" if torch.cuda.is_available() else None
     model = AutoModelForCausalLM.from_pretrained(
@@ -110,7 +127,7 @@ def main():
     if torch.cuda.is_available():
         model = prepare_model_for_kbit_training(model)
 
-    # 4. LoRA Adapter Configuration
+    # 5. LoRA Adapter Configuration
     lora_config = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
@@ -131,28 +148,11 @@ def main():
     model = get_peft_model(model, lora_config)
     model.print_trainable_parameters()
 
-    # 5. Load and Preprocess Datasets
-    print("\nLoading datasets...")
-    train_dataset = load_dataset("json", data_files=args.train_file, split="train")
-    eval_dataset = load_dataset("json", data_files=args.eval_file, split="train") if os.path.exists(args.eval_file) else None
-
-    if eval_dataset is not None:
-        shared_prompts = normalized_user_prompts(train_dataset) & normalized_user_prompts(eval_dataset)
-        if shared_prompts:
-            print(
-                "Error: normalized user prompts appear in both training and evaluation data. "
-                "Move duplicate prompts to one split so evaluation stays held out."
-            )
-            sys.exit(1)
-
-    print(f"Loaded {len(train_dataset)} training examples.")
-    if eval_dataset:
-        print(f"Loaded {len(eval_dataset)} evaluation examples.")
-
+    # 6. Format datasets with the model's tokenizer.
     formatted_train = train_dataset.map(lambda b: format_chat_prompt(b, tokenizer), batched=True)
     formatted_eval = eval_dataset.map(lambda b: format_chat_prompt(b, tokenizer), batched=True) if eval_dataset else None
 
-    # 6. Training Arguments
+    # 7. Training Arguments
     training_args = TrainingArguments(
         output_dir=args.output_dir,
         per_device_train_batch_size=args.batch_size,
@@ -170,7 +170,7 @@ def main():
         report_to="none"
     )
 
-    # 7. SFT Trainer
+    # 8. SFT Trainer
     trainer = SFTTrainer(
         model=model,
         train_dataset=formatted_train,
@@ -182,7 +182,7 @@ def main():
         args=training_args
     )
 
-    # 8. Train & Save
+    # 9. Train & Save
     print("\nStarting fine-tuning...")
     trainer.train()
 
