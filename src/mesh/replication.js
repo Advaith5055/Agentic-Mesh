@@ -12,10 +12,16 @@
  * validation (e.g. a concurrent UNIQUE collision) is recorded as status 'rejected' and still
  * advances the sender's clock entry. Otherwise every later envelope from that sender would wait
  * in the hold-back queue forever. The rejected row is written to mesh_conflicts.
+ *
+ * Repair operations (PUT, REMOVE) come from conflict resolution. They set a row's state, so they
+ * apply cleanly whatever a replica holds. Per row, the latest repair wins on every node (compared
+ * by time, then node id); an older one that arrives later is logged as 'superseded' and skipped.
+ * A repair also closes the open conflict records about that row and its dependent rows.
  */
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { validateOperation } from '../db/validator.js';
+import { TABLES } from '../db/schema.js';
 import { applyOperation } from '../db/sql.js';
 import { nowIso, parseJson } from '../db/database.js';
 import { isDeliverable, isStale } from './vector-clock.js';
@@ -28,6 +34,10 @@ export class ValidationFailure extends Error {
     this.index = index;
   }
 }
+
+export const isRepair = (op) => op?.op === 'PUT' || op?.op === 'REMOVE';
+const repairRowId = (op) => op.key?.id ?? op.data?.id ?? null;
+const CONFLICT_ROW_ID = "COALESCE(json_extract(row_data, '$.key.id'), json_extract(row_data, '$.data.id'))";
 
 const MAX_HOLDBACK = 10_000;
 const SYNC_BATCH = 1_000;
@@ -54,6 +64,10 @@ export class Replicator extends EventEmitter {
       metric: db.prepare(
         'INSERT INTO replication_metrics(ts, tx_id, from_node, outcome, latency_ms, queued_ms) VALUES (?, ?, ?, ?, ?, ?)',
       ),
+      repairOf: db.prepare('SELECT ts, origin FROM mesh_repairs WHERE table_name = ? AND row_id = ?'),
+      setRepair: db.prepare(`INSERT INTO mesh_repairs(table_name, row_id, ts, origin, tx_id) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(table_name, row_id) DO UPDATE SET ts = excluded.ts, origin = excluded.origin, tx_id = excluded.tx_id`),
+      closeConflicts: db.prepare(`UPDATE mesh_conflicts SET resolved = 1, resolution = ? WHERE resolved = 0 AND table_name = ? AND ${CONFLICT_ROW_ID} = ?`),
       peersInLog: db.prepare('SELECT DISTINCT peer_id FROM mesh_log'),
       deltaForPeer: db.prepare('SELECT * FROM mesh_log WHERE peer_id = ? AND origin_seq > ? ORDER BY origin_seq LIMIT ?'),
     };
@@ -68,7 +82,7 @@ export class Replicator extends EventEmitter {
    * ValidationFailure (whole batch rolls back) when any operation is invalid.
    * @returns {object[]} envelopes to publish once the outer transaction has committed
    */
-  commitLocalInTransaction(operations, { taskId = null, onApplied } = {}) {
+  commitLocalInTransaction(operations, { taskId = null, onApplied, ts = null } = {}) {
     const envelopes = [];
     operations.forEach((operation, index) => {
       const check = validateOperation(this.db, operation);
@@ -81,12 +95,13 @@ export class Replicator extends EventEmitter {
         type: 'TRANSACTION',
         tx_id: randomUUID(),
         origin: this.nodeId,
-        ts: nowIso(),
+        ts: ts ?? nowIso(), // one resolution shares one time, so it wins or loses as a whole
         clock,
         op: operation,
         task_id: taskId,
       };
       this.stmts.log.run(toLogRow(envelope, 'applied', envelope.ts));
+      if (isRepair(operation)) this.#noteRepair(envelope);
       envelopes.push(envelope);
       onApplied?.(envelope, index);
     });
@@ -124,10 +139,41 @@ export class Replicator extends EventEmitter {
     return outcome;
   }
 
+  /** True when this row already carries a later repair than the one in the envelope. */
+  #superseded(envelope) {
+    const id = repairRowId(envelope.op);
+    const last = id ? this.stmts.repairOf.get(envelope.op.table, id) : null;
+    return Boolean(last) && (last.ts > envelope.ts || (last.ts === envelope.ts && last.origin > envelope.origin));
+  }
+
+  /** Remembers the repair and closes the open conflicts about this row and the rows under it. */
+  #noteRepair(envelope) {
+    const { table } = envelope.op;
+    const id = repairRowId(envelope.op);
+    if (!id) return;
+    this.stmts.setRepair.run(table, id, envelope.ts, envelope.origin, envelope.tx_id);
+    const note = `Settled by a resolution made on ${envelope.origin}`;
+    this.stmts.closeConflicts.run(note, table, id);
+    for (const ref of TABLES[table]?.referencedBy ?? []) {
+      this.db
+        .prepare(`UPDATE mesh_conflicts SET resolved = 1, resolution = ? WHERE resolved = 0 AND table_name = ? AND json_extract(row_data, ?) = ?`)
+        .run(note, ref.table, `$.data.${ref.column}`, id);
+    }
+  }
+
   #deliver(envelope, queuedAt) {
     const appliedAt = nowIso();
     let outcome = 'applied';
     let reason = null;
+    if (isRepair(envelope.op) && this.#superseded(envelope)) {
+      this.db.transaction(() => {
+        this.stmts.log.run(toLogRow(envelope, 'superseded', appliedAt));
+        this.stmts.setClock.run(envelope.origin, envelope.clock[envelope.origin]);
+      })();
+      this.stmts.metric.run(appliedAt, envelope.tx_id, envelope.origin, 'superseded', null, queuedAt ? Date.now() - queuedAt : null);
+      this.emit('applied', envelope, 'superseded');
+      return 'superseded';
+    }
     try {
       this.db.transaction(() => {
         const check = validateOperation(this.db, envelope.op);
@@ -135,6 +181,7 @@ export class Replicator extends EventEmitter {
         applyOperation(this.db, envelope.op);
         this.stmts.log.run(toLogRow(envelope, 'applied', appliedAt));
         this.stmts.setClock.run(envelope.origin, envelope.clock[envelope.origin]);
+        if (isRepair(envelope.op)) this.#noteRepair(envelope);
       })();
     } catch (error) {
       outcome = 'conflict';
@@ -218,7 +265,7 @@ export class Replicator extends EventEmitter {
   }
 
   applySyncResponse(response) {
-    const counts = { applied: 0, conflict: 0, duplicate: 0, queued: 0, stale: 0, invalid: 0 };
+    const counts = { applied: 0, conflict: 0, duplicate: 0, queued: 0, stale: 0, invalid: 0, superseded: 0 };
     const entries = [...(response.entries ?? [])].sort(
       (a, b) => (a.clock?.[a.origin] ?? 0) - (b.clock?.[b.origin] ?? 0),
     );

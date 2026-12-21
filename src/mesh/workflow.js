@@ -19,6 +19,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { nowIso, parseJson } from '../db/database.js';
 import { assertCan, can, RoleError } from './roles.js';
 import { assessRisk } from '../agents/risk.js';
+import { validateResolvedPlan } from '../agents/speculative.js';
 import { ActivityType } from '../agents/activity.js';
 
 export const TaskStatus = Object.freeze({
@@ -88,6 +89,8 @@ export class TaskService extends EventEmitter {
     Object.assign(this, {
       publish: () => {},
       findExecutor: () => null,
+      deliberate: null, // async (task) => review outcome; set when agent dialogue is on
+      checkAnswer: null, // async (task) => answer-check outcome, for questions; same condition
       options: {},
       logger: null,
       ...deps,
@@ -206,30 +209,130 @@ export class TaskService extends EventEmitter {
       this.#changed(this.get(id));
 
       if (ops.length === 0) {
+        // A question: nothing to approve, execute or replicate. While the task is PLANNED, the
+        // agent on another node answers the same question from its own replica.
+        let check = null;
+        if (this.checkAnswer) {
+          try {
+            check = await this.checkAnswer(this.get(id));
+          } catch (error) {
+            this.logger?.warn('Answer check failed:', error.message);
+            check = { outcome: 'error', reason: error.message };
+          }
+          if (this.require(id).status !== TaskStatus.PLANNED) return this.get(id); // cancelled meanwhile
+          check = { ...check, at: nowIso() };
+        }
         this.#transition(id, TaskStatus.COMPLETED, {
-          result: JSON.stringify({ readOnly: true, summary: plan.summary ?? 'Nothing to change.' }),
+          result: JSON.stringify({ readOnly: true, summary: plan.summary ?? 'Nothing to change.', ...(check ? { check } : {}) }),
           completed_at: nowIso(),
         });
-        this.activity.record(ActivityType.TASK_COMPLETED, 'No data changes were needed, so nothing needs approval', {
+        const checked =
+          check?.outcome === 'agreed'
+            ? `; ${check.checker_agent} on ${check.checker} got the same answer from its copy`
+            : check?.outcome === 'disagreed'
+              ? `; ${check.checker_agent} on ${check.checker} did not get the same answer from its copy`
+              : '';
+        this.activity.record(ActivityType.TASK_COMPLETED, `Answered without changing data, so nothing needs approval${checked}`, {
           taskId: id,
+          level: check?.outcome === 'disagreed' ? 'warn' : 'info',
+          data: check ? { check } : null,
         });
         return this.get(id);
       }
-
-      this.#transition(id, TaskStatus.AWAITING_APPROVAL, { requires_approval: 1 });
-      this.activity.record(
-        ActivityType.APPROVAL_REQUESTED,
-        `Plan with ${ops.length} step${ops.length === 1 ? '' : 's'} needs approval (risk: ${risk.level})`,
-        { taskId: id, data: { risk } },
-      );
-
-      if (this.options.autoApproveLowRisk && risk.level === 'low') {
-        this.approve(id, { actor: 'policy:auto-approve-low-risk', note: 'Low risk; approved by policy' });
-      }
-      return this.get(id);
     } finally {
       this.planning.delete(id);
     }
+
+    // Agent dialogue: the planner's agent discusses the plan with a reviewing agent on another
+    // node (and may revise it) while the task stays PLANNED. A person still decides afterwards.
+    let review = null;
+    if (this.deliberate) {
+      try {
+        review = await this.deliberate(this.get(id));
+      } catch (error) {
+        this.logger?.warn('Agent review failed:', error.message);
+        review = { outcome: 'error', reason: error.message };
+      }
+      if (this.require(id).status !== TaskStatus.PLANNED) return this.get(id); // cancelled meanwhile
+    }
+    return this.#requestApproval(id, review);
+  }
+
+  /** PLANNED -> AWAITING_APPROVAL, recording what the agents concluded. */
+  #requestApproval(id, review = null) {
+    const task = this.require(id);
+    const fields = { requires_approval: 1 };
+    if (review) fields.agent_review = JSON.stringify(review);
+    this.#transition(id, TaskStatus.AWAITING_APPROVAL, fields);
+    const n = task.steps.length;
+    const verdict = review?.outcome === 'agreed' ? `; ${review.reviewer_agent ?? 'the reviewing agent'} agreed` : review?.outcome === 'disagreed' ? `; ${review.reviewer_agent ?? 'the reviewing agent'} still has concerns` : '';
+    this.activity.record(
+      ActivityType.APPROVAL_REQUESTED,
+      `Plan with ${n} step${n === 1 ? '' : 's'} needs approval (risk: ${task.risk_level})${verdict}`,
+      { taskId: id, data: { risk: { level: task.risk_level, reasons: task.risk_reasons }, review } },
+    );
+    // Never auto-approve a plan another agent objected to.
+    if (this.options.autoApproveLowRisk && task.risk_level === 'low' && review?.outcome !== 'disagreed') {
+      this.approve(id, { actor: 'policy:auto-approve-low-risk', note: 'Low risk; approved by policy' });
+    }
+    return this.get(id);
+  }
+
+  /**
+   * Replaces a PLANNED task's plan after a reviewing agent's objection. Returns { ok, steps } or
+   * { ok: false, error } (the caller's agent then explains instead of revising).
+   */
+  async revisePlan(id, feedback) {
+    const task = this.require(id);
+    if (task.status !== TaskStatus.PLANNED) return { ok: false, error: 'The task is no longer being planned' };
+    let plan;
+    try {
+      plan = await this.planner.plan(task.prompt, { taskId: id, feedback: { text: feedback.text, previousSteps: task.steps.map((s) => s.description) } });
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+    if (!plan.steps.length) return { ok: false, error: 'The revised plan would change nothing' };
+    const ops = plan.steps.map((s) => s.op);
+    const hash = planHash(ops);
+    // Generated ids and timestamps differ on every run, so compare what the steps do.
+    const same = (a, b) => a.length === b.length && a.every((d, i) => d === b[i]);
+    if (hash === task.plan_hash || same(plan.steps.map((s) => s.description), task.steps.map((s) => s.description))) {
+      return { ok: false, error: 'The planner arrived at the same plan again' };
+    }
+    if (this.require(id).status !== TaskStatus.PLANNED) return { ok: false, error: 'The task is no longer being planned' };
+    const risk = assessRisk(plan.steps);
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM task_steps WHERE task_id = ?').run(id);
+      const insert = this.db.prepare(`INSERT INTO task_steps (task_id, idx, operation, table_name, op, before, description, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'validated')`);
+      plan.steps.forEach((step, idx) =>
+        insert.run(id, idx, step.op.op, step.op.table, JSON.stringify(step.op), JSON.stringify(step.before ?? null), step.description),
+      );
+      this.#transition(
+        id,
+        TaskStatus.PLANNED,
+        {
+          plan_source: plan.source,
+          plan_summary: plan.summary ?? null,
+          plan_hash: hash,
+          risk_level: risk.level,
+          risk_reasons: JSON.stringify(risk.reasons),
+          model_latency_ms: (task.model_latency_ms ?? 0) + (plan.latencyMs ?? 0),
+        },
+        { emit: false, sameState: true },
+      );
+    })();
+    this.audit.append({ actor: 'planner', action: 'PLAN_REVISED', taskId: id, details: { reason: String(feedback.text).slice(0, 300), planHash: hash, steps: ops.length, risk: risk.level } });
+    const updated = this.get(id);
+    this.#changed(updated);
+    return { ok: true, steps: updated.steps, risk };
+  }
+
+  /** At start-up: a task left PLANNED (its agent review was cut off) goes to approval. */
+  resumePlanned() {
+    const stuck = this.list({ status: TaskStatus.PLANNED }).filter((t) => t.origin_node === this.nodeId && t.steps.length);
+    for (const task of stuck) this.#requestApproval(task.id, { outcome: 'interrupted', reason: 'The node restarted during the agents\' review' });
+    return stuck.length;
   }
 
   approve(id, { actor = 'operator', note = null } = {}) {
@@ -388,6 +491,11 @@ export class TaskService extends EventEmitter {
     let envelopes;
     try {
       envelopes = this.db.transaction(() => {
+        // The plan was worked out on the planner's copy. If a row it changes is different here
+        // now (a change the planner had not seen), its absolute values would overwrite that change.
+        const current = validateResolvedPlan(this.db, ops, { befores: task.steps.map((s) => s.before ?? null) });
+        const stale = current.errors.find((e) => e.code === 'STALE');
+        if (stale) throw Object.assign(new Error(`Step ${stale.step + 1}: ${stale.message}`), { index: stale.step, errors: current.errors });
         const out = this.replicator.commitLocalInTransaction(ops, {
           taskId: id,
           onApplied: (envelope, idx) => setStep.run('applied', envelope.tx_id, null, id, idx),
@@ -435,15 +543,16 @@ export class TaskService extends EventEmitter {
       this.db
         .prepare(`INSERT INTO tasks (id, origin_node, prompt, status, revision, plan_source, plan_summary, plan_hash, risk_level,
             risk_reasons, requires_approval, decided_by, decision_note, executor_node, error, result, model_latency_ms,
-            created_at, updated_at, planned_at, decided_at, started_at, completed_at)
+            agent_review, created_at, updated_at, planned_at, decided_at, started_at, completed_at)
           VALUES (@id, @origin_node, @prompt, @status, @revision, @plan_source, @plan_summary, @plan_hash, @risk_level,
             @risk_reasons, @requires_approval, @decided_by, @decision_note, @executor_node, @error, @result, @model_latency_ms,
-            @created_at, @updated_at, @planned_at, @decided_at, @started_at, @completed_at)
+            @agent_review, @created_at, @updated_at, @planned_at, @decided_at, @started_at, @completed_at)
           ON CONFLICT(id) DO UPDATE SET status = excluded.status, revision = excluded.revision, plan_source = excluded.plan_source,
             plan_summary = excluded.plan_summary, plan_hash = excluded.plan_hash, risk_level = excluded.risk_level,
             risk_reasons = excluded.risk_reasons, requires_approval = excluded.requires_approval, decided_by = excluded.decided_by,
             decision_note = excluded.decision_note, executor_node = excluded.executor_node, error = excluded.error,
-            result = excluded.result, model_latency_ms = excluded.model_latency_ms, updated_at = excluded.updated_at,
+            result = excluded.result, model_latency_ms = excluded.model_latency_ms, agent_review = excluded.agent_review,
+            updated_at = excluded.updated_at,
             planned_at = excluded.planned_at, decided_at = excluded.decided_at, started_at = excluded.started_at,
             completed_at = excluded.completed_at`)
         .run(fromSnapshot(snapshot));
@@ -520,6 +629,7 @@ function toSnapshot(row, steps) {
     error: row.error,
     result: parseJson(row.result),
     model_latency_ms: row.model_latency_ms,
+    agent_review: parseJson(row.agent_review),
     created_at: row.created_at,
     updated_at: row.updated_at,
     planned_at: row.planned_at,
@@ -559,6 +669,7 @@ function fromSnapshot(s) {
     error: s.error ?? null,
     result: s.result === null || s.result === undefined ? null : JSON.stringify(s.result),
     model_latency_ms: s.model_latency_ms ?? null,
+    agent_review: s.agent_review ? JSON.stringify(s.agent_review) : null,
     created_at: s.created_at,
     updated_at: s.updated_at,
     planned_at: s.planned_at ?? null,

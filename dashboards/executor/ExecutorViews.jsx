@@ -3,9 +3,11 @@ import { CircleCheck, Hourglass } from 'lucide-react';
 import { useLoader, useMesh } from '../shared/store.jsx';
 import { href, useQueryParam } from '../shared/router.js';
 import { durationBetween, formatDateTime, formatDuration, formatInt, formatNumber } from '../shared/format.js';
-import { Empty, Loading, Panel, PeerStatus, Reading, RelativeTime, ROLE_LABELS, StatusLabel, STATUS_LABELS } from '../shared/ui.jsx';
+import { Empty, Loading, Panel, Reading, RelativeTime, StatusLabel, STATUS_LABELS } from '../shared/ui.jsx';
 import { Timeline } from '../shared/Timeline.jsx';
 import { PlanSteps } from '../shared/views/tasks.jsx';
+import { MeshFlow, MeshNodesPanel } from '../shared/views/flow.jsx';
+import { StockWatch, useInventory } from '../shared/views/data.jsx';
 
 const EXECUTION_EVENTS = new Set(['EXECUTION_HANDOFF', 'EXECUTION_STARTED', 'TASK_COMPLETED', 'TASK_FAILED', 'GUARD_BLOCKED', 'AGENT_CHAT_MESSAGE', 'REPLICATION', 'CONFLICT']);
 
@@ -24,9 +26,10 @@ function useExecutions() {
 }
 
 export function ExecutorOverview() {
-  const { loaded, status, activity, peers, api, ledgerVersion } = useMesh();
+  const { loaded, status, activity, api, ledgerVersion } = useMesh();
   const { current, finished, incoming } = useExecutions();
   const rep = useLoader(() => api.replication(), [api, ledgerVersion]);
+  const inventory = useInventory();
   const self = status?.node_id;
   const events = useMemo(() => activity.filter((e) => e.node_id === self && EXECUTION_EVENTS.has(e.type)).slice(0, 10), [activity, self]);
 
@@ -37,13 +40,19 @@ export function ExecutorOverview() {
   const r = rep.data;
 
   return (
+    <>
+    <MeshFlow />
     <div className="grid grid-main">
       <div className="stack">
         <Panel title="Current work" hint={current.length ? undefined : 'Idle'} flush>
           {current.length === 0 ? (
-            <Empty title="No plan is executing" icon={Hourglass}>
-              Approved plans from planner nodes run here in one transaction each.{incoming.length ? ` ${incoming.length} plan${incoming.length === 1 ? ' is' : 's are'} waiting for approval on a planner.` : ''}
-            </Empty>
+            <p className="idle-line">
+              <Hourglass aria-hidden="true" />
+              <span>
+                <strong>No plan is executing.</strong> Approved plans from planner nodes run here in one transaction each.
+                {incoming.length ? ` ${incoming.length} plan${incoming.length === 1 ? ' is' : 's are'} waiting for approval on a planner.` : ''}
+              </span>
+            </p>
           ) : (
             current.map((t) => (
               <div key={t.id} style={{ borderTop: '1px solid var(--line)' }}>
@@ -57,6 +66,7 @@ export function ExecutorOverview() {
           )}
         </Panel>
 
+        <StockWatch inventory={inventory} />
         <Panel title="Completed on this node" actions={<a className="btn ghost small" href="#/executions">All Executions</a>} flush>
           {finished.length === 0 ? (
             <Empty title="Nothing executed yet" icon={CircleCheck} />
@@ -107,18 +117,10 @@ export function ExecutorOverview() {
           )}
         </section>
 
-        <Panel title="Peers" hint={`${peers.filter((p) => p.status === 'online').length} of ${peers.length} online`} actions={<a className="btn ghost small" href="#/topology">Topology</a>} flush>
-          <ul className="list">
-            {peers.map((p) => (
-              <li key={p.node_id} className="list-link" style={{ cursor: 'default' }}>
-                <span className="row tight"><strong>{p.name}</strong><span className="muted">{[p.name !== ROLE_LABELS[p.role] && ROLE_LABELS[p.role], p.self && 'this node'].filter(Boolean).join(' · ')}</span></span>
-                <span className="meta"><PeerStatus status={p.status} />{!p.self && <span>seen <RelativeTime iso={p.last_seen} /></span>}</span>
-              </li>
-            ))}
-          </ul>
-        </Panel>
+        <MeshNodesPanel />
       </div>
     </div>
+    </>
   );
 }
 

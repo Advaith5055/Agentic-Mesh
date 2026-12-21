@@ -6,7 +6,14 @@
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { openDatabase } from './db/database.js';
-import { Replicator } from './mesh/replication.js';
+import { Replicator, ValidationFailure } from './mesh/replication.js';
+import { conflictDetail, planResolution } from './mesh/resolution.js';
+import { nowIso } from './db/database.js';
+import { planItemImport, exportTable } from './db/csv.js';
+import { archiveOlderThan, storageSummary } from './db/archive.js';
+import { reorderSuggestions, listOrders, REORDER_REQUEST, REORDER_WINDOW_DAYS } from './db/reorder.js';
+import { dataFingerprint } from './db/fingerprint.js';
+import { answerQuestion } from './agents/questions.js';
 import { AuditLog } from './mesh/audit.js';
 import { TaskService, WorkflowError } from './mesh/workflow.js';
 import { can, assertCan, RoleError, PERMISSIONS, ROLE_DESCRIPTIONS } from './mesh/roles.js';
@@ -15,6 +22,8 @@ import { OllamaClient } from './agents/ollama.js';
 import { ModelMonitor } from './agents/model-monitor.js';
 import { Planner } from './agents/planner.js';
 import { ValidatorAgent } from './agents/validator-agent.js';
+import { AgentBrain } from './agents/brain.js';
+import { AgentComms } from './agents/comms.js';
 import { speculativeValidate } from './agents/speculative.js';
 import { PeerDirectory } from './p2p/presence.js';
 import { Topics } from './p2p/transport.js';
@@ -41,7 +50,8 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
     logger,
   });
 
-  const usesModel = can(role, 'infer');
+  // Planning/validation (infer) and agent dialogue (deliberate) both call this node's own model.
+  const usesModel = can(role, 'infer') || can(role, 'deliberate');
   let monitor;
   const client =
     modelClient ??
@@ -71,7 +81,17 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
           logger,
         })
       : null);
-  const publish = (topic, message) => net?.publish(topic, message);
+  // Fault switch for demonstrations: while isolated, this node drops every mesh message it would
+  // send or receive, as if its network cable were pulled. It always heals on its own.
+  const faults = { isolatedUntil: 0, since: null, timer: null, dropped: { sent: 0, received: 0 } };
+  const isolated = () => Date.now() < faults.isolatedUntil;
+  const publish = (topic, message) => {
+    if (isolated()) {
+      faults.dropped.sent += 1;
+      return undefined;
+    }
+    return net?.publish(topic, message);
+  };
 
   const tasks = new TaskService({
     db: database,
@@ -90,6 +110,30 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       autoExecuteOnApprove: config.workflow.autoExecuteOnApprove,
     },
   });
+
+  // Agent brain + communication layer (mesh:agents).
+  const brain = can(role, 'deliberate')
+    ? new AgentBrain({ db: database, nodeId, role, client: usesModel ? client : null, settings: config.agent, canPlan: can(role, 'plan'), logger })
+    : null;
+  const comms = brain
+    ? new AgentComms({
+        db: database,
+        nodeId,
+        brain,
+        publish: (message) => publish(Topics.AGENTS, message),
+        activity,
+        peerAgents: () => presence.list(),
+        revisePlan: can(role, 'plan') ? (taskId, feedback) => tasks.revisePlan(taskId, feedback) : null,
+        answerFor: (question) => answerQuestion(database, question),
+        dataState: () => ({ fingerprint: dataFingerprint(database), clock: replicator.getClock() }),
+        options: { maxTurns: config.agent.maxTurns, replyTimeoutMs: config.agent.replyTimeoutMs, policy: config.agent.policy },
+        logger,
+      })
+    : null;
+  if (comms && config.agent.dialogue && can(role, 'plan')) {
+    tasks.deliberate = (task) => comms.reviewPlan(task);
+    tasks.checkAnswer = (task) => comms.checkAnswer(task);
+  }
 
   // ------------------------------------------------------------------ local events -> mesh + UI
 
@@ -147,10 +191,20 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
   });
   monitor.on('call', () => broadcast('model', monitor.snapshot()));
 
+  if (comms) {
+    comms.on('conversation', (conversation) => broadcast('conversation', conversation));
+    comms.on('message', (message) => broadcast('agent_message', message));
+    comms.on('state', (state) => broadcast('agent_state', state));
+  }
+
   // ------------------------------------------------------------------ mesh messages
 
   function onMessage(topic, message, fromPeerId) {
     if (!message || typeof message !== 'object') return;
+    if (isolated()) {
+      faults.dropped.received += 1;
+      return;
+    }
     try {
       if (topic === Topics.TRANSACTIONS) {
         replicator.processEnvelope(message);
@@ -158,6 +212,8 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
         handleSync(message);
       } else if (topic === Topics.CONTROL) {
         handleControl(message, fromPeerId);
+      } else if (topic === Topics.AGENTS) {
+        comms?.handle(message);
       }
     } catch (error) {
       logger.error(`Failed to handle ${message.type ?? 'message'} on ${topic}:`, error);
@@ -230,7 +286,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
   // ------------------------------------------------------------------ operations
 
   /** Structured fast path: validate and commit intent operations directly (no model, no approval). */
-  function submitMutations(operations, { actor = 'operator' } = {}) {
+  function submitMutations(operations, { actor = 'operator', maxSteps = 50, maxRows = undefined, action = 'DIRECT_MUTATION', details = {} } = {}) {
     if (role === 'router') {
       const target = presence.findExecutor(config.workflow.executorPeer);
       if (!target) throw new WorkflowError(503, 'NO_EXECUTOR', 'No executor or peer node is online to take this change');
@@ -246,7 +302,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       throw error;
     }
     const started = performance.now();
-    const check = speculativeValidate(database, Array.isArray(operations) ? operations : [operations], { maxSteps: 50 });
+    const check = speculativeValidate(database, Array.isArray(operations) ? operations : [operations], { maxSteps, maxRows });
     if (!check.ok) {
       const error = new WorkflowError(422, 'VALIDATION_FAILED', check.errors.map((e) => e.message).join('; '));
       error.errors = check.errors;
@@ -254,7 +310,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
     }
     const envelopes = replicator.commitLocal(check.steps.map((s) => s.op));
     const elapsedMs = Math.round((performance.now() - started) * 100) / 100;
-    audit.append({ actor, action: 'DIRECT_MUTATION', details: { txIds: envelopes.map((e) => e.tx_id), elapsedMs } });
+    audit.append({ actor, action, details: { ...details, operations: envelopes.length, txIds: envelopes.map((e) => e.tx_id).slice(0, 50), elapsedMs } });
     return {
       routed: false,
       applied: envelopes.length,
@@ -263,6 +319,33 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       steps: check.steps.map((s, i) => ({ description: s.description, tx_id: envelopes[i].tx_id })),
     };
   }
+
+  /** Settles a conflict by committing repair operations that every node applies (resolution.js). */
+  function resolveConflict(id, { choice, rename = null, actor = 'operator' } = {}) {
+    try {
+      assertCan(role, 'mutate');
+    } catch (error) {
+      audit.append({ actor, action: 'ROLE_VIOLATION', details: { role, attempted: 'resolve a conflict' } });
+      throw error;
+    }
+    const plan = planResolution(database, id, { choice, rename });
+    let envelopes;
+    try {
+      envelopes = replicator.commitLocal(plan.operations, { ts: nowIso() });
+    } catch (error) {
+      if (!(error instanceof ValidationFailure)) throw error;
+      const failed = new WorkflowError(422, 'RESOLUTION_BLOCKED', `This choice cannot be applied yet: ${error.message}`);
+      failed.errors = error.errors;
+      throw failed;
+    }
+    const note = `${plan.summary} (${actor})`;
+    database.prepare('UPDATE mesh_conflicts SET resolved = 1, resolution = ? WHERE id = ?').run(note, id);
+    audit.append({ actor, action: 'CONFLICT_RESOLVED', details: { conflict: id, choice, rename, operations: envelopes.length, txIds: envelopes.map((e) => e.tx_id).slice(0, 50) } });
+    activity.record(ActivityType.CONFLICT, `Conflict resolved: ${plan.summary}. ${envelopes.length} repair${envelopes.length === 1 ? '' : 's'} sent to every node.`, { data: { conflict: id, choice } });
+    return { resolved: true, summary: plan.summary, operations: envelopes.length, detail: conflictDetail(database, id, { names: nodeNames() }) };
+  }
+
+  const nodeNames = () => Object.fromEntries(peersView().map((p) => [p.node_id, { name: p.name, role: p.role }]));
 
   function submitTask(prompt, { actor = 'operator' } = {}) {
     if (role === 'router') {
@@ -273,6 +356,106 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       return { routed: true, target };
     }
     return tasks.createTask({ prompt, actor });
+  }
+
+  // ------------------------------------------------------------------ storage
+
+  // A node on an in-memory database (tests, the scenario sandbox) has nowhere to archive to.
+  const archiveDir = database.memory ? null : config.archive.dir;
+  const storageView = () => storageSummary(database, { dir: archiveDir, afterDays: config.archive.afterDays });
+
+  function archiveLogs({ days, dryRun = false, actor = 'operator' } = {}) {
+    const result = archiveOlderThan(database, { days, dir: archiveDir, dryRun });
+    if (!dryRun && result.rows > 0) {
+      audit.append({ actor, action: 'LOGS_ARCHIVED', details: { days: result.days, cutoff: result.cutoff, tables: result.tables.filter((t) => t.rows).map((t) => ({ table: t.table, rows: t.rows, file: t.file })) } });
+      logger.info(`Archived ${result.rows} diagnostic row(s) older than ${result.days} day(s) to ${archiveDir}`);
+    }
+    return { ...result, storage: storageView() };
+  }
+
+  // ------------------------------------------------------------------ CSV
+
+  /**
+   * Item import. Always planned first; with dryRun the plan is all that happens. A real import
+   * commits the whole file in one transaction, or nothing when any line has a problem.
+   */
+  function importItems(csv, { dryRun = true, actor = 'operator' } = {}) {
+    const plan = planItemImport(database, csv);
+    const summary = { ...plan, operations: plan.operations.length, can_import: can(role, 'mutate'), imported: false };
+    if (dryRun) return summary;
+    if (!can(role, 'mutate')) {
+      audit.append({ actor, action: 'ROLE_VIOLATION', details: { role, attempted: 'import a CSV file' } });
+      assertCan(role, 'mutate');
+    }
+    if (!plan.ok) {
+      const error = new WorkflowError(422, 'IMPORT_HAS_ERRORS', `Nothing was imported: ${plan.errors.length} line${plan.errors.length === 1 ? ' has' : 's have'} a problem`);
+      error.errors = plan.errors;
+      throw error;
+    }
+    if (plan.operations.length === 0) return summary;
+    const result = submitMutations(plan.operations, {
+      actor,
+      maxSteps: plan.operations.length,
+      maxRows: plan.operations.length * 3,
+      action: 'CSV_IMPORT',
+      details: { rows: plan.rows, created: plan.creates.length, updated: plan.updates.length, newCategories: plan.newCategories },
+    });
+    activity.record(
+      ActivityType.REPLICATION,
+      `Imported items from a CSV file: ${plan.creates.length} added, ${plan.updates.length} changed${plan.newCategories.length ? `, ${plan.newCategories.length} new categor${plan.newCategories.length === 1 ? 'y' : 'ies'}` : ''}`,
+      { data: { actor, rows: plan.rows, applied: result.applied } },
+    );
+    return { ...summary, imported: true, applied: result.applied };
+  }
+
+  // ------------------------------------------------------------------ reordering
+
+  const agentName = () => brain?.name ?? config.nodeName;
+
+  /** The reorder request that is still on its way through the workflow, if any. */
+  const pendingReorder = () =>
+    database
+      .prepare("SELECT id, status, created_at FROM tasks WHERE prompt = ? AND status NOT IN ('COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED') ORDER BY created_at DESC LIMIT 1")
+      .get(REORDER_REQUEST) ?? null;
+
+  function reorderView() {
+    return {
+      suggestions: reorderSuggestions(database),
+      orders: listOrders(database, { limit: 100 }),
+      pending_task: pendingReorder(),
+      can_draft: can(role, 'plan') && role !== 'router',
+      can_receive: can(role, 'mutate'),
+      automatic: Boolean(config.workflow.autoReorder),
+      agent: agentName(),
+      window_days: REORDER_WINDOW_DAYS,
+    };
+  }
+
+  /**
+   * The planner's agent drafts purchase orders for everything that is low. It submits an ordinary
+   * request under its own name, so the plan is reviewed by the other agent, approved by a person
+   * (unless low-risk plans are auto-approved) and written by the executor like any other.
+   */
+  function draftReorder({ automatic = false } = {}) {
+    assertCan(role, 'plan');
+    if (role === 'router') throw new WorkflowError(409, 'NOT_A_PLANNER', 'A router does not draft purchase orders');
+    const pending = pendingReorder();
+    if (pending) {
+      const error = new WorkflowError(409, 'ALREADY_DRAFTED', 'A reorder is already on its way through the workflow');
+      error.taskId = pending.id;
+      throw error;
+    }
+    const suggestions = reorderSuggestions(database);
+    if (!suggestions.length) throw new WorkflowError(409, 'NOTHING_TO_ORDER', 'Nothing needs ordering: no item is low without enough already on order');
+    const actor = `${agentName()} (agent)`;
+    const names = suggestions.slice(0, 4).map((s) => s.name).join(', ') + (suggestions.length > 4 ? ` and ${suggestions.length - 4} more` : '');
+    audit.append({ actor, action: 'REORDER_DRAFTED', details: { automatic, items: suggestions.map((s) => ({ sku: s.sku, quantity: s.quantity, stock: s.stock, on_order: s.on_order })) } });
+    activity.record(
+      ActivityType.AGENT_PROPOSAL,
+      `${agentName()} ${automatic ? 'noticed' : 'was asked to check stock and found'} ${suggestions.length} item${suggestions.length === 1 ? '' : 's'} low with nothing on order (${names}) and drafted purchase orders`,
+      { data: { automatic, suggestions: suggestions.map((s) => ({ sku: s.sku, name: s.name, quantity: s.quantity, why: s.why })) } },
+    );
+    return tasks.createTask({ prompt: REORDER_REQUEST, actor });
   }
 
   // ------------------------------------------------------------------ views
@@ -293,6 +476,7 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       holdback: replicator.holdback.size,
       model: usesModel ? modelSummary() : null,
       multiaddrs: net?.multiaddrs() ?? [],
+      agent: brain?.profile() ?? null,
     };
   }
 
@@ -320,10 +504,18 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
 
   function status() {
     const warnings = [];
-    if (config.usingDefaultSecret) warnings.push('MESH_SECRET is the development default. Set the same private value on every node.');
+    const signIn = database.prepare('SELECT COUNT(*) AS n FROM operators').get().n > 0;
+    if (config.usingDefaultSecret) {
+      warnings.push(
+        signIn
+          ? 'Operator sign-in is on, but MESH_SECRET is the development default, so a session could be forged. Set the same private value on every node.'
+          : 'MESH_SECRET is the development default. Set the same private value on every node.',
+      );
+    }
     if (config.weakSecret) warnings.push('MESH_SECRET is shorter than 16 characters. Use a long random value on every node.');
     if (usesModel && monitor.status.error) warnings.push(monitor.status.error);
     return {
+      faults: faultStatus(),
       node_id: nodeId,
       name: config.nodeName,
       role,
@@ -347,6 +539,8 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       clock: replicator.getClock(),
       counts: counts(),
       model: monitor.snapshot(),
+      agent: brain?.profile() ?? null,
+      agent_dialogue: Boolean(tasks.deliberate),
       workflow: {
         autoApproveLowRisk: config.workflow.autoApproveLowRisk,
         autoExecuteOnApprove: config.workflow.autoExecuteOnApprove,
@@ -361,6 +555,8 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
   let heartbeatTimer;
   let syncInterval;
   let auditTimer;
+  let reorderTimer;
+  let archiveTimer;
 
   function heartbeat() {
     publish(Topics.CONTROL, {
@@ -379,7 +575,48 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       version: VERSION,
       multiaddrs: net?.multiaddrs() ?? [],
+      agent: brain?.profile() ?? null,
     });
+  }
+
+  // ------------------------------------------------------------------ fault switch
+
+  const MAX_ISOLATION_S = 120;
+  function faultStatus() {
+    return {
+      isolated: isolated(),
+      since: isolated() ? faults.since : null,
+      until: isolated() ? new Date(faults.isolatedUntil).toISOString() : null,
+      dropped: { ...faults.dropped },
+    };
+  }
+  function isolate(seconds, { actor = 'operator' } = {}) {
+    const s = Math.max(1, Math.min(MAX_ISOLATION_S, Number(seconds) || 30));
+    clearTimeout(faults.timer);
+    if (!isolated()) {
+      faults.since = new Date().toISOString();
+      faults.dropped = { sent: 0, received: 0 };
+    }
+    faults.isolatedUntil = Date.now() + s * 1000;
+    faults.timer = setTimeout(() => heal({ actor: 'timer' }), s * 1000 + 10);
+    faults.timer.unref?.();
+    activity.record(ActivityType.PEER, `Cut off from the mesh for up to ${s} s (fault switch); messages are dropped both ways`, { level: 'warn', data: { seconds: s } });
+    audit.append({ actor, action: 'FAULT_ISOLATE', details: { seconds: s } });
+    broadcast('faults', faultStatus());
+    return faultStatus();
+  }
+  function heal({ actor = 'operator' } = {}) {
+    const was = isolated() || faults.isolatedUntil > 0;
+    clearTimeout(faults.timer);
+    faults.isolatedUntil = 0;
+    if (was) {
+      activity.record(ActivityType.PEER, `Reconnected to the mesh after the fault switch; dropped ${faults.dropped.sent} outgoing and ${faults.dropped.received} incoming messages. Asking peers for what was missed.`, { data: { ...faults.dropped } });
+      audit.append({ actor, action: 'FAULT_HEAL', details: { ...faults.dropped } });
+      heartbeat();
+      requestSync({ wantTasks: true });
+    }
+    broadcast('faults', faultStatus());
+    return faultStatus();
   }
 
   async function start() {
@@ -408,7 +645,37 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
       auditTimer = setInterval(() => validator.auditSchema().catch((e) => logger.warn('Schema audit failed:', e.message)), config.validatorAuditIntervalMs);
       auditTimer.unref?.();
     }
+    // Optional: move old diagnostic logs out of the database, now and every few hours.
+    if (config.archive.afterDays > 0 && archiveDir) {
+      const run = () => {
+        try {
+          archiveLogs({ days: config.archive.afterDays, actor: 'system' });
+        } catch (error) {
+          logger.warn('Log archiving failed:', error.message);
+        }
+      };
+      run();
+      archiveTimer = setInterval(run, config.archive.intervalMs);
+      archiveTimer.unref?.();
+    }
+    // Optional: the planner's agent drafts a reorder by itself when stock runs low. It only ever
+    // submits a request; the plan still goes through review, approval and the executor.
+    if (config.workflow.autoReorder && can(role, 'plan') && role !== 'router') {
+      const check = () => {
+        try {
+          draftReorder({ automatic: true });
+        } catch (error) {
+          if (!(error instanceof WorkflowError)) logger.warn('Automatic reorder check failed:', error.message);
+        }
+      };
+      reorderTimer = setInterval(check, config.workflow.autoReorderIntervalMs);
+      reorderTimer.unref?.();
+    }
     audit.append({ actor: 'system', action: 'NODE_STARTED', details: { role, version: VERSION } });
+    // Conversations this node was running cannot resume; plans they were reviewing go to a person.
+    const cutOff = comms?.recover() ?? 0;
+    if (cutOff) logger.warn(`Marked ${cutOff} interrupted agent conversation(s)`);
+    if (can(role, 'plan')) tasks.resumePlanned();
     // Executions cut off by a stop are failed (nothing was committed), so they can be retried.
     const interrupted = tasks.recoverInterrupted();
     if (interrupted) logger.warn(`Marked ${interrupted} interrupted execution(s) as failed; no changes had been written`);
@@ -425,9 +692,12 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
   }
 
   async function stop() {
+    clearTimeout(faults.timer);
     clearInterval(heartbeatTimer);
     clearInterval(syncInterval);
     clearInterval(auditTimer);
+    clearInterval(reorderTimer);
+    clearInterval(archiveTimer);
     clearTimeout(syncTimer);
     presence.stop();
     monitor.stop();
@@ -444,6 +714,9 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
     tasks,
     planner,
     validator,
+    brain,
+    comms,
+    client,
     presence,
     monitor,
     transport: net,
@@ -453,9 +726,18 @@ export function createMeshNode(config, { transport = null, modelClient = null, l
     status,
     peersView,
     submitTask,
+    draftReorder,
+    importItems,
+    archiveLogs,
+    storageView,
+    exportCsv: (table) => exportTable(database, table),
+    reorderView,
     submitMutations,
+    resolveConflict,
+    conflictDetail: (id) => conflictDetail(database, id, { names: nodeNames() }),
     requestSync,
     heartbeat,
+    faults: { status: faultStatus, isolate, heal },
     RoleError,
   };
 }

@@ -17,3 +17,4 @@ Thumbs.db
 
 # per-node configs may contain MESH_SECRET
 nodes/*.env
+repomix-output.xml

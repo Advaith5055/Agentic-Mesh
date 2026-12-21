@@ -19,7 +19,9 @@ export function formatRelative(iso, now = Date.now()) {
   if (!iso) return '—';
   const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
   const abs = Math.abs(seconds);
-  if (abs < 45) return seconds <= 0 ? 'just now' : 'in a moment';
+  // Past events only reach the dashboard; a small future offset is clock skew or a stale "now".
+  if (seconds > 0 && seconds < 120) return 'just now';
+  if (abs < 45) return 'just now';
   if (abs < 3600) return relative.format(Math.round(seconds / 60), 'minute');
   if (abs < 86400) return relative.format(Math.round(seconds / 3600), 'hour');
   return relative.format(Math.round(seconds / 86400), 'day');

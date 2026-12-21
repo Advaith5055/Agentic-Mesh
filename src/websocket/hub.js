@@ -15,6 +15,14 @@ export function attachWebSocketHub(server, node, { logger }) {
         return;
       }
     }
+    // With operator sign-in on, the live feed needs the same session as the API.
+    if (node.auth?.required()) {
+      const token = new URL(req.url, 'http://localhost').searchParams.get('token');
+      if (!node.auth.verify(token)) {
+        socket.close(4401, 'Sign in required');
+        return;
+      }
+    }
     socket.isAlive = true;
     socket.on('pong', () => {
       socket.isAlive = true;

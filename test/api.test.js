@@ -151,3 +151,59 @@ test('WebSocket pushes hello, task and activity events', async () => {
     await running.stop();
   }
 });
+
+test('REST: inventory snapshot, movement days and row history', async () => {
+  const { running, call } = await boot('peer');
+  try {
+    const made = await call('POST', '/api/mutations', { operations: [
+      { op: 'INSERT', table: 'categories', data: { name: 'Dairy' } },
+      { op: 'INSERT', table: 'items', data: { name: 'Milk', sku: 'MLK-1', price: 1.5, stock: 20, category: 'Dairy' } },
+      { op: 'INSERT', table: 'stock_movements', data: { item_sku: 'MLK-1', change: 6, reason: 'sale' } },
+    ] });
+    assert.equal(made.status, 201);
+    assert.equal(made.body.applied, 5, 'category, item, opening stock, sale and its stock update');
+
+    const inventory = await call('GET', '/api/inventory?tzOffset=0');
+    assert.equal(inventory.body.items[0].stock, 14);
+    assert.equal(inventory.body.days.length, 8);
+    assert.equal(inventory.body.days.at(-1).sale, 6);
+    assert.equal((await call('GET', '/api/inventory?at=not-a-time')).status, 400);
+
+    const id = inventory.body.items[0].id;
+    const history = await call('GET', `/api/data/items/${id}/history`);
+    assert.deepEqual(history.body.versions.map((v) => v.operation), ['INSERT', 'UPDATE']);
+    assert.equal(history.body.versions[0].origin_name !== undefined, true);
+    assert.equal(history.body.movements.length, 2);
+    assert.equal((await call('GET', '/api/data/item_suppliers/x/history')).status, 400);
+    assert.equal((await call('GET', '/api/data/stock_movements?search=sale')).body.rows[0].item_sku, 'MLK-1');
+  } finally {
+    await running.stop();
+  }
+});
+
+test('REST: the ledger filters by table, change and status, and reports the matching total', async () => {
+  const { running, call } = await boot('peer');
+  try {
+    await call('POST', '/api/mutations', { operations: [
+      { op: 'INSERT', table: 'categories', data: { name: 'Dairy' } },
+      { op: 'INSERT', table: 'items', data: { name: 'Milk', sku: 'MLK-1', price: 1.5, stock: 20, category: 'Dairy' } },
+      { op: 'INSERT', table: 'stock_movements', data: { item_sku: 'MLK-1', change: 6, reason: 'sale' } },
+    ] });
+    const all = await call('GET', '/api/ledger?limit=2');
+    assert.equal(all.body.total, 5);
+    assert.equal(all.body.entries.length, 2, 'limit applies to the entries, not the total');
+
+    const movements = await call('GET', '/api/ledger?table=stock_movements');
+    assert.equal(movements.body.total, 2);
+    assert.ok(movements.body.entries.every((e) => e.op.table === 'stock_movements'));
+
+    const updates = await call('GET', '/api/ledger?table=items&op=UPDATE&status=applied');
+    assert.equal(updates.body.total, 1);
+    assert.equal(updates.body.entries[0].op.op, 'UPDATE');
+
+    const ignored = await call('GET', '/api/ledger?table=no_such_table&op=DROP');
+    assert.equal(ignored.body.total, 5, 'unknown filter values are ignored');
+  } finally {
+    await running.stop();
+  }
+});

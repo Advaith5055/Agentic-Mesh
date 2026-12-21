@@ -6,6 +6,8 @@ import { ActivityLog } from '../src/agents/activity.js';
 import { AuditLog } from '../src/mesh/audit.js';
 import { TaskService } from '../src/mesh/workflow.js';
 import { Planner } from '../src/agents/planner.js';
+import { createMeshNode } from '../src/node.js';
+import { MemoryNetwork, MemoryTransport } from '../src/p2p/transport.js';
 
 export const SECRET = 'test-secret';
 
@@ -94,3 +96,27 @@ export function testConfig(nodeId, role, extra = {}) {
   );
 }
 
+
+/** Starts nodes on one in-memory network: specs are [nodeId, role, modelReplies?, envOverrides?]. */
+export async function startMesh(specs) {
+  const network = new MemoryNetwork();
+  const nodes = {};
+  for (const [nodeId, role, replies = [], extra = {}] of specs) {
+    const client = mockClient(replies);
+    client.listModels = async () => ({ available: true, models: [{ name: 'mock-model' }], error: null });
+    client.version = async () => 'mock';
+    client.host = 'mock://ollama';
+    nodes[nodeId] = createMeshNode(testConfig(nodeId, role, extra), {
+      transport: new MemoryTransport(network, `peer-${nodeId}`),
+      modelClient: client,
+      db: openDatabase(':memory:'),
+    });
+  }
+  for (const node of Object.values(nodes)) await node.start();
+  // wait until everyone sees everyone online
+  await waitFor(
+    () => Object.values(nodes).every((n) => n.presence.online().length === specs.length - 1),
+    { message: 'peers online' },
+  );
+  return { network, nodes, stop: () => Promise.all(Object.values(nodes).map((n) => n.stop())) };
+}

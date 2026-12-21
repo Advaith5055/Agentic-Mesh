@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { approvalToken, WorkflowError } from '../src/mesh/workflow.js';
 import { RoleError } from '../src/mesh/roles.js';
-import { count, seedCategory, waitFor, makeNode, SECRET } from './helpers.js';
+import { commitIntent, count, seedCategory, waitFor, makeNode, SECRET } from './helpers.js';
 
 async function plannedTask(node, prompt) {
   const task = node.tasks.createTask({ prompt });
@@ -25,7 +25,8 @@ test('full lifecycle: QUEUED → PLANNED → AWAITING_APPROVAL → APPROVED → 
 
   const task = await plannedTask(node, 'Add a Tools category with a hammer for 12.50, 3 in stock');
   assert.equal(task.status, 'AWAITING_APPROVAL');
-  assert.equal(task.steps.length, 2);
+  assert.equal(task.steps.length, 3, 'category, item, and the opening-stock movement');
+  assert.equal(task.steps[2].op.table, 'stock_movements');
   assert.equal(task.plan_source, 'model');
   assert.equal(count(node.db, 'items'), 0, 'planning never writes');
 
@@ -124,6 +125,32 @@ test('execution re-validates and rolls back every step when one fails', async ()
   assert.match(result.error, /already used/);
   assert.equal(count(node.db, 'items'), 0, 'nothing from the failed plan was kept');
   assert.deepEqual(result.steps.map((s) => s.status), ['failed', 'rolled_back']);
+});
+
+test('a plan made from out-of-date data is refused at execution instead of overwriting the newer change', async () => {
+  const node = makeNode();
+  commitIntent({ db: node.db, replicator: node.replicator }, [
+    { op: 'INSERT', table: 'categories', data: { name: 'Dairy' } },
+    { op: 'INSERT', table: 'items', data: { name: 'Oat Milk', sku: 'OAT-01', price: 2.2, stock: 20, category: 'Dairy' } },
+  ]);
+  // Planned (by template) while the stock is 20: waste 15, stock 20 -> 5.
+  const task = await plannedTask(node, '15 Oat Milk were wasted');
+  assert.deepEqual(task.steps[1].before, { stock: 20 });
+  node.tasks.approve(task.id, { actor: 'tester' });
+  // Before it runs, a sale of 15 arrives (stock 5). The plan's absolute "stock 5" would erase it.
+  commitIntent({ db: node.db, replicator: node.replicator }, [{ op: 'INSERT', table: 'stock_movements', data: { item_sku: 'OAT-01', change: -15, reason: 'sale' } }]);
+  const result = node.tasks.dispatchExecution(task.id);
+  assert.equal(result.status, 'FAILED');
+  assert.match(result.error, /^Step 2: "Oat Milk" changed after the plan was made: stock is 5 on this copy, the plan expected 20\. Plan the request again$/);
+  assert.equal(node.db.prepare("SELECT stock FROM items WHERE sku = 'OAT-01'").get().stock, 5, 'the sale is kept');
+  assert.equal(node.db.prepare("SELECT COUNT(*) AS n FROM stock_movements WHERE reason = 'waste'").get().n, 0);
+  assert.deepEqual(result.steps.map((s) => s.status), ['rolled_back', 'failed']);
+
+  // Unchanged rows pass: the same kind of plan made now goes through.
+  const again = await plannedTask(node, '3 Oat Milk were wasted');
+  node.tasks.approve(again.id, { actor: 'tester' });
+  assert.equal(node.tasks.dispatchExecution(again.id).status, 'COMPLETED');
+  assert.equal(node.db.prepare("SELECT stock FROM items WHERE sku = 'OAT-01'").get().stock, 2);
 });
 
 test('a plan with no operations completes without approval (read-only reply)', async () => {

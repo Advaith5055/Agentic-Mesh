@@ -1,7 +1,8 @@
 /**
  * Planner agent. Turns a natural-language request into a validated list of concrete operations.
  *
- *   1. Template cache (regex) — milliseconds, no model.
+ *   1. Template cache (regex) — milliseconds, no model. Common questions are answered the same
+ *      way, from the replica (questions.js).
  *   2. Local model via Ollama with a JSON schema, compact context and two examples.
  *   3. Speculative validation in a savepoint. If it fails, the errors go back to the model once
  *      (bounded repair). Never more than 1 + MAX_REPAIRS model calls per request.
@@ -9,10 +10,12 @@
  * The planner reads its node's replica but never writes to it (everything is rolled back).
  */
 import { matchTemplate } from './templates.js';
+import { answerQuestion, isQuestionOnly } from './questions.js';
 import { buildContext, buildPlannerMessages, buildRepairMessage, PLAN_SCHEMA } from './prompts.js';
 import { speculativeValidate } from './speculative.js';
 import { ActivityType } from './activity.js';
 import { ModelError } from './ollama.js';
+import { itemMention, mentionsMovement, reasonsIn } from './movement-words.js';
 
 const MAX_REPAIRS = 1;
 
@@ -29,14 +32,19 @@ export class Planner {
     Object.assign(this, { db, client, activity, maxSteps, logger });
   }
 
-  /** skipTemplates is for the manual model check (scripts/check-ollama.mjs). */
-  async plan(prompt, { taskId = null, skipTemplates = false } = {}) {
+  /**
+   * skipTemplates is for the manual model check (scripts/check-ollama.mjs).
+   * feedback ({ text, previousSteps }) re-plans after a reviewing agent's objection; it always
+   * goes to the model, because a template would only reproduce the plan that was objected to.
+   */
+  async plan(prompt, { taskId = null, skipTemplates = false, feedback = null } = {}) {
     const started = performance.now();
 
-    const template = skipTemplates ? null : matchTemplate(this.db, prompt);
+    const template = skipTemplates || feedback ? null : matchTemplate(this.db, prompt) ?? answerQuestion(this.db, prompt);
     if (template) {
       const check = speculativeValidate(this.db, template.operations, { maxSteps: this.maxSteps });
-      this.activity.record(ActivityType.TEMPLATE_MATCH, `Matched the "${template.template}" template; no model call needed`, {
+      const answered = template.template.startsWith('answer-');
+      this.activity.record(ActivityType.TEMPLATE_MATCH, answered ? 'Answered from this node\'s data; no model call needed' : `Matched the "${template.template}" template; no model call needed`, {
         taskId,
         data: { template: template.template },
       });
@@ -54,8 +62,10 @@ export class Planner {
       return result;
     }
 
+    // A request that only asks something never changes data, whatever the model proposes.
+    const questionOnly = isQuestionOnly(prompt);
     const context = buildContext(this.db, prompt);
-    const messages = buildPlannerMessages(context.text, prompt);
+    const messages = buildPlannerMessages(context.text, prompt, feedback);
     let modelLatency = 0;
     let lastErrors = null;
     let previous = null; // { operations, failedStep } from the round that failed validation
@@ -88,7 +98,17 @@ export class Planner {
 
       const raw = Array.isArray(reply.json.operations) ? reply.json.operations : Array.isArray(reply.json) ? reply.json : null;
       const summary = typeof reply.json.summary === 'string' ? reply.json.summary.slice(0, 500) : null;
-      let operations = raw ? this.#clean(raw, prompt, taskId) : null;
+      let operations;
+      if (questionOnly && raw && raw.length) {
+        this.activity.record(
+          ActivityType.AGENT_CHAT_MESSAGE,
+          `The request only asks a question, so the ${raw.length === 1 ? 'change' : `${raw.length} changes`} the model proposed ${raw.length === 1 ? 'was' : 'were'} dropped; nothing will be written`,
+          { taskId, level: 'warn' },
+        );
+        operations = [];
+      } else {
+        operations = raw ? this.#clean(raw, prompt, taskId) : null;
+      }
       if (round > 0 && operations && operations.length === 0) {
         throw new PlanError('The model could not produce a valid plan for this request. Try rewording it.', { errors: lastErrors });
       }
@@ -147,12 +167,68 @@ export class Planner {
     const inScope = this.#keepInScope(deduped, prompt);
     if (inScope.length < deduped.length) note(`Removed ${plural(deduped.length - inScope.length, 'supplier step')} the request did not ask for`);
 
-    const { operations: withCategory, attached } = attachNewCategory(inScope);
+    const movementsInScope = keepMovementsInScope(inScope, prompt);
+    if (movementsInScope.length < inScope.length) note(`Removed ${plural(inScope.length - movementsInScope.length, 'stock movement')} the request did not ask for`);
+
+    const { operations: movementsFixed, notes: movementNotes } = this.#fixMovements(movementsInScope, prompt);
+    for (const message of movementNotes) note(message);
+
+    const { operations: withCategory, attached } = attachNewCategory(movementsFixed);
     if (attached.length) note(`Put ${plural(attached.length, 'new item')} in the category this plan adds (“${attached[0].category}”); the model left the category out`);
 
     const { operations, swapped } = this.#fixItemReferences(withCategory);
     for (const s of swapped) note(`Step looked up item ${s.from} “${s.value}”, which only exists as ${s.to === 'sku' ? 'a SKU' : 'an item name'}; matched it by ${s.to}`);
     return operations;
+  }
+
+  /**
+   * Two mistakes the small model makes with stock movements, fixed only when the request leaves no
+   * doubt (and logged for the approver):
+   *  - the wrong reason, e.g. a "delivery" when the request only talks about sales;
+   *  - the wrong item, when the item it picked is not mentioned at all and exactly one item the
+   *    request does name is not used by any other step.
+   */
+  #fixMovements(operations, prompt) {
+    const notes = [];
+    if (!operations.some(isMovement)) return { operations, notes };
+    const events = reasonsIn(prompt).filter((r) => EVENT_REASONS.includes(r));
+    const items = this.db.prepare('SELECT name, sku FROM items').all();
+    const bySku = new Map(items.map((i) => [i.sku.toLowerCase(), i]));
+    const byName = new Map(items.map((i) => [i.name.toLowerCase(), i]));
+    const skuOf = (op) => {
+      const d = op?.data ?? {};
+      const w = op?.where ?? {};
+      const ref = d.item_sku ?? d.sku ?? w.sku ?? w.item_sku ?? null;
+      if (ref) return String(ref).toLowerCase();
+      const name = d.item ?? d.item_name ?? (isMovement(op) ? d.name : null) ?? w.name;
+      return name ? byName.get(String(name).toLowerCase())?.sku.toLowerCase() ?? null : null;
+    };
+    const used = new Set(operations.map(skuOf).filter(Boolean));
+    const named = items.filter((i) => ['sku', 'full'].includes(itemMention(prompt, i)));
+
+    const result = operations.map((op) => {
+      if (!isMovement(op) || !op.data || typeof op.data !== 'object') return op;
+      const data = { ...op.data };
+      const raw = String(data.reason ?? '').toLowerCase();
+      const reason = REASON_OF[raw] ?? raw;
+      if (events.length === 1 && reason !== events[0] && reason !== 'correction') {
+        notes.push(`The request only describes ${events[0] === 'waste' ? 'waste' : `${events[0]}s`}; recorded a step the model marked as ${reason ? `"${reason}"` : 'having no reason'} as a ${events[0]}`);
+        data.reason = events[0];
+      }
+      const sku = skuOf(op);
+      const item = sku ? bySku.get(sku) : null;
+      if (item && !itemMention(prompt, item)) {
+        const free = named.filter((i) => !used.has(i.sku.toLowerCase()));
+        if (free.length === 1) {
+          notes.push(`The model recorded a movement for ${item.name} (${item.sku}), which the request does not mention; used ${free[0].name} (${free[0].sku}), which it does`);
+          for (const k of ['item_sku', 'sku', 'item', 'item_name', 'name', 'item_id']) delete data[k];
+          data.item_sku = free[0].sku;
+          used.add(free[0].sku.toLowerCase());
+        }
+      }
+      return { ...op, data };
+    });
+    return { operations: result, notes };
   }
 
   /**
@@ -208,7 +284,7 @@ export class Planner {
         : `No data changes needed. ${result.summary ?? ''}`.trim(),
       {
         taskId,
-        data: { source: result.source, steps: result.steps.map((s) => ({ op: s.op, description: s.description })), validationMs: check.elapsedMs },
+        data: { source: result.source, steps: result.steps.map((s) => ({ op: s.op, before: s.before ?? null, description: s.description })), validationMs: check.elapsedMs },
       },
     );
   }
@@ -223,6 +299,20 @@ export class Planner {
     );
   }
 }
+
+/**
+ * A stock movement says something happened (a sale, a delivery, waste). Small models sometimes
+ * add one next to a new item's opening stock, which would count the stock twice. Movements are
+ * kept only when the request talks about such an event.
+ */
+function keepMovementsInScope(operations, prompt) {
+  if (mentionsMovement(prompt)) return operations;
+  return operations.filter((op) => !isMovement(op));
+}
+
+const isMovement = (op) => isInsert(op) && isTable(op, 'stock_movements', 'stock_movement', 'movement', 'movements');
+const EVENT_REASONS = ['sale', 'delivery', 'waste', 'return'];
+const REASON_OF = { sold: 'sale', sales: 'sale', received: 'delivery', delivered: 'delivery', wasted: 'waste', spoiled: 'waste', returned: 'return' };
 
 /** An UPDATE without a data object would change nothing; small models sometimes add one. */
 function dropNoOps(operations) {

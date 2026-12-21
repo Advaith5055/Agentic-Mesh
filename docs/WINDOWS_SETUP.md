@@ -14,7 +14,7 @@ Nothing here needs WSL, Visual Studio or a C++ compiler.
 | --- | --- | --- |
 | Node.js 24 LTS (22.14 or newer works) | runs the nodes and dashboards | `winget install OpenJS.NodeJS.LTS` |
 | Git | to fetch the project | `winget install Git.Git` |
-| Ollama | runs the local model, only on laptops with a **planner** or **validator** node | `winget install Ollama.Ollama` |
+| Ollama | runs the local model. **Required** on laptops with a **planner** or **validator** node. **Recommended** on **executor** laptops: their agent then words its plan reviews with the model, and without it the agent answers with rule-based replies | `winget install Ollama.Ollama` |
 
 Close and reopen PowerShell afterwards so the new commands are found, then check:
 
@@ -55,7 +55,7 @@ with "running scripts is disabled on this system", see
 Check everything works before going further:
 
 ```powershell
-npm test                 # about 60 tests, no Ollama needed; all should pass
+npm test                 # 135 tests, no Ollama needed; all should pass
 npm run check:ollama     # only on a laptop with Ollama: plans three sample requests
 ```
 
@@ -138,7 +138,7 @@ use:
 | Laptop | Node | IPv4 | API | P2P |
 | --- | --- | --- | --- | --- |
 | A | planner (needs Ollama) | 192.168.1.20 | 3001 | 4001 |
-| B | executor | 192.168.1.21 | 3002 | 4002 |
+| B | executor (Ollama recommended) | 192.168.1.21 | 3002 | 4002 |
 | C (optional) | validator (needs Ollama) | 192.168.1.22 | 3003 | 4003 |
 
 ### 5.2 Mark the network as Private and open the ports (once per laptop)

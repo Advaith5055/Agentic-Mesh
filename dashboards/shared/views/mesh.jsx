@@ -1,79 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, Database, GitFork, Pause, Play, RefreshCw, Route, Server, ShieldCheck, Waypoints } from 'lucide-react';
+import { Cpu, Database, GitFork, RefreshCw, Route, Server, ShieldCheck, Waypoints } from 'lucide-react';
 import { useLoader, useMesh } from '../store.jsx';
-import { useQueryParam } from '../router.js';
+import { navigate, useQueryParam } from '../router.js';
+import { niceMax, useWidth } from '../viz.js';
 import { formatBytes, formatDateTime, formatDuration, formatInt, formatNumber, formatPercent, formatTime, shortId } from '../format.js';
 import { Empty, Loading, Notice, Panel, PeerStatus, Reading, RelativeTime, ROLE_LABELS, useToast } from '../ui.jsx';
-import { EVENT_GROUPS, EVENT_META, Timeline } from '../Timeline.jsx';
-
-// ================================================================ activity
-
-export function ActivityView() {
-  const { activity, taskList, loadOlderActivity } = useMesh();
-  const [group, setGroup] = useQueryParam('group', 'all');
-  const [node, setNode] = useQueryParam('node', 'all');
-  const [paused, setPaused] = useState(null); // frozen copy while paused
-  const [olderState, setOlderState] = useState('idle');
-  const [openedAt] = useState(() => new Date().toISOString());
-  const source = paused ?? activity;
-  const nodes = useMemo(() => [...new Set(activity.map((e) => e.node_id))].sort(), [activity]);
-  const prompts = useMemo(() => Object.fromEntries(taskList.map((t) => [t.id, t.prompt.length > 60 ? `${t.prompt.slice(0, 59)}…` : t.prompt])), [taskList]);
-  const visible = source.filter((e) => (group === 'all' || EVENT_META[e.type]?.group === group) && (node === 'all' || e.node_id === node));
-  const newWhilePaused = paused ? activity.length - paused.length : 0;
-
-  async function older() {
-    setOlderState('loading');
-    try {
-      const n = await loadOlderActivity();
-      setOlderState(n ? 'idle' : 'end');
-    } catch {
-      setOlderState('error');
-    }
-  }
-
-  return (
-    <>
-      <div className="row">
-        <div className="filters" role="group" aria-label="Filter events">
-          {EVENT_GROUPS.map((g) => (
-            <button key={g.id} type="button" className="filter" aria-pressed={group === g.id} onClick={() => setGroup(g.id)}>
-              {g.label}
-            </button>
-          ))}
-        </div>
-        <span className="spacer" />
-        <label className="row tight">
-          <span className="muted small">Node</span>
-          <select className="select" value={node} onChange={(e) => setNode(e.target.value)} style={{ width: 'auto' }}>
-            <option value="all">All nodes</option>
-            {nodes.map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        <button type="button" className="btn" onClick={() => setPaused(paused ? null : activity)} aria-pressed={Boolean(paused)}>
-          {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-          {paused ? `Resume${newWhilePaused > 0 ? ` (${newWhilePaused} new)` : ''}` : 'Pause Live Feed'}
-        </button>
-      </div>
-      <Panel
-        title="Agent activity across the mesh"
-        hint={`${visible.length} event${visible.length === 1 ? '' : 's'} shown${paused ? ' · paused' : ' · updates live'}`}
-        flush
-      >
-        {visible.length === 0 ? (
-          <Empty title="No events match">Activity appears here as agents plan, verify, hand off and replicate work.</Empty>
-        ) : (
-          <Timeline events={visible} taskPrompts={prompts} highlightSince={paused ? null : openedAt} />
-        )}
-        <div className="row" style={{ padding: '.75rem 1.125rem 0' }}>
-          <button type="button" className="btn small" onClick={older} disabled={olderState === 'loading' || olderState === 'end'}>
-            {olderState === 'loading' ? 'Loading…' : olderState === 'end' ? 'No older events' : 'Load Older Events'}
-          </button>
-          {olderState === 'error' && <span className="field-error">Could not load older events.</span>}
-        </div>
-      </Panel>
-    </>
-  );
-}
+import { ConflictDialog } from './conflicts.jsx';
+import { StoragePanel } from './storage.jsx';
 
 // ================================================================ topology
 
@@ -87,13 +20,18 @@ export function TopologyView() {
 
   const layout = useMemo(() => {
     const W = 640;
-    const H = 420;
-    const r = nodes.length <= 1 ? 0 : Math.min(150, 70 + nodes.length * 18);
+    const H = nodes.length <= 2 ? 300 : 420;
     const pos = {};
-    nodes.forEach((n, i) => {
-      const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(nodes.length, 1);
-      pos[n.node_id] = { x: W / 2 + r * Math.cos(angle), y: H / 2 + r * Math.sin(angle) };
-    });
+    if (nodes.length === 2) {
+      // Two nodes face each other, like the two agents they carry.
+      nodes.forEach((n, i) => { pos[n.node_id] = { x: i === 0 ? W * 0.22 : W * 0.78, y: H / 2 - 18 }; });
+    } else {
+      const r = nodes.length <= 1 ? 0 : Math.min(150, 70 + nodes.length * 18);
+      nodes.forEach((n, i) => {
+        const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(nodes.length, 1);
+        pos[n.node_id] = { x: W / 2 + r * Math.cos(angle), y: H / 2 - 18 + r * Math.sin(angle) };
+      });
+    }
     const byPeerId = new Map(nodes.filter((n) => n.peer_id).map((n) => [n.peer_id, n]));
     const edges = new Map();
     for (const n of nodes) {
@@ -122,10 +60,24 @@ export function TopologyView() {
           </Notice>
         )}
         <svg className="topo-svg" viewBox={`0 0 ${layout.W} ${layout.H}`} role="group" aria-label="Nodes and their live connections">
+          <defs>
+            <pattern id="topo-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <circle cx="1.5" cy="1.5" r="1.1" className="topo-grid-dot" />
+            </pattern>
+          </defs>
+          <rect width={layout.W} height={layout.H} fill="url(#topo-grid)" rx="10" />
           {layout.edges.map((e) => {
             const a = layout.pos[e.a];
             const b = layout.pos[e.b];
-            return <line key={`${e.a}|${e.b}`} className="topo-edge" data-state={e.healthy ? 'ok' : 'degraded'} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
+            return (
+              <g key={`${e.a}|${e.b}`}>
+                <line className="topo-edge" data-state={e.healthy ? 'ok' : 'degraded'} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+                {e.healthy && <line className="topo-flow" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />}
+                {e.healthy && Math.abs(b.x - a.x) > 120 && layout.edges.length <= 3 && (
+                  <text className="topo-edge-label" x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 12} textAnchor="middle">encrypted libp2p link</text>
+                )}
+              </g>
+            );
           })}
           {nodes.map((n) => {
             const p = layout.pos[n.node_id];
@@ -145,10 +97,12 @@ export function TopologyView() {
                 onClick={pick}
                 onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), pick())}
               >
-                <circle className="ring" r="30" />
-                <g className="glyph"><Icon x={-11} y={-11} width={22} height={22} aria-hidden="true" /></g>
-                <text className="name" y="50" textAnchor="middle">{n.name}{n.self ? ' (this node)' : ''}</text>
-                <text className="role" y="66" textAnchor="middle">{ROLE_LABELS[n.role]} · {n.status}</text>
+                {n.self && <circle className="halo" r="48" />}
+                <circle className="ring" r="38" />
+                <g className="glyph"><Icon x={-14} y={-14} width={28} height={28} aria-hidden="true" /></g>
+                <text className="name" y="64" textAnchor="middle">{n.name}{n.self ? ' (this node)' : ''}</text>
+                <text className="role" y="82" textAnchor="middle">{ROLE_LABELS[n.role]} · {n.status}</text>
+                {n.agent && <text className="agent" y="100" textAnchor="middle">agent {n.agent.name}</text>}
               </g>
             );
           })}
@@ -203,71 +157,6 @@ function NodeInspector({ node }) {
   );
 }
 
-// ================================================================ data browser
-
-const TABLE_COLUMNS = {
-  items: [['name', 'Name'], ['sku', 'SKU'], ['category_name', 'Category'], ['price', 'Price', 'num'], ['stock', 'Stock', 'int'], ['created_at', 'Created', 'date']],
-  categories: [['name', 'Name'], ['description', 'Description'], ['item_count', 'Items', 'int'], ['created_at', 'Created', 'date']],
-  suppliers: [['name', 'Name'], ['contact_email', 'Email'], ['item_count', 'Items supplied', 'int'], ['created_at', 'Created', 'date']],
-  item_suppliers: [['item_name', 'Item'], ['item_sku', 'SKU'], ['supplier_name', 'Supplier']],
-};
-
-export function DataView({ note }) {
-  const { api, ledgerVersion } = useMesh();
-  const [table, setTable] = useQueryParam('table', 'items');
-  const [search, setSearch] = useQueryParam('search', '');
-  const tables = useLoader(() => api.tables(), [api, ledgerVersion]);
-  const rows = useLoader(() => api.rows(table, search), [api, table, search, ledgerVersion]);
-  const columns = TABLE_COLUMNS[table] ?? [];
-
-  return (
-    <>
-      {note && <Notice tone="info">{note}</Notice>}
-      <div className="panel">
-        <div className="tabs" role="tablist" aria-label="Tables" style={{ padding: '0 .75rem' }}>
-          {(tables.data?.tables ?? Object.keys(TABLE_COLUMNS).map((name) => ({ name, label: name }))).map((t) => (
-            <button key={t.name} type="button" role="tab" className="tab" aria-selected={table === t.name} onClick={() => setTable(t.name)}>
-              {t.label} {t.rows !== undefined && <span className="muted tabular">{formatInt(t.rows)}</span>}
-            </button>
-          ))}
-        </div>
-        <div className="panel-body" style={{ paddingTop: '1rem' }}>
-          <label className="row tight" style={{ maxWidth: '22rem', marginBottom: '.75rem' }}>
-            <span className="sr-only">Search this table</span>
-            <input className="input" type="search" name="search" autoComplete="off" placeholder="Search by name or SKU…" defaultValue={search} key={table} onChange={(e) => setSearch(e.target.value)} />
-          </label>
-          {rows.error && <Notice tone="bad">{rows.error.message}</Notice>}
-          {!rows.data && rows.loading ? (
-            <Loading />
-          ) : rows.data?.rows.length === 0 ? (
-            <Empty title={search ? 'No rows match your search' : 'This table is empty'}>{search ? 'Try a shorter search.' : 'Rows appear when a plan is executed or a peer replicates its changes here.'}</Empty>
-          ) : (
-            <>
-              <p className="muted small" aria-live="polite">Showing {formatInt(rows.data?.rows.length ?? 0)} of {formatInt(rows.data?.total ?? 0)} rows</p>
-              <div className="table-wrap">
-                <table className="table">
-                  <thead><tr>{columns.map(([key, label, type]) => <th key={key} className={type === 'num' || type === 'int' ? 'num' : undefined}>{label}</th>)}</tr></thead>
-                  <tbody>
-                    {rows.data?.rows.map((row) => (
-                      <tr key={row.id ?? `${row.item_id}:${row.supplier_id}`}>
-                        {columns.map(([key, , type]) => (
-                          <td key={key} className={type === 'num' || type === 'int' ? 'num' : type === 'date' ? 'nowrap' : undefined}>
-                            {type === 'num' ? formatNumber(row[key]) : type === 'int' ? formatInt(row[key]) : type === 'date' ? formatDateTime(row[key]) : row[key] ?? <span className="muted">—</span>}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-    </>
-  );
-}
-
 // ================================================================ model status
 
 export function ModelView() {
@@ -303,10 +192,10 @@ export function ModelView() {
   return (
     <>
       {!status.enabled ? (
-        <Notice tone="info">This node is an executor: it re-validates and commits approved plans and never calls a model. Model status of the planning nodes is shown below.</Notice>
+        <Notice tone="info">This node has no model configured. Its agent still reviews plans with rule-based replies, and it re-validates and commits approved plans as usual. Model status of the planning nodes is shown below.</Notice>
       ) : status.error ? (
         <Notice tone="bad" action={<button type="button" className="btn small" onClick={check} disabled={checking}>{checking ? 'Checking…' : 'Check Again'}</button>}>
-          <strong>The planner cannot use its model.</strong>
+          <strong>This node cannot use its model.</strong>
           <span>{status.error}</span>
         </Notice>
       ) : null}
@@ -339,6 +228,12 @@ export function ModelView() {
         </section>
       )}
 
+      {status.enabled && stats.recent.length > 1 && (
+        <Panel title="How long each call took" hint={`Last ${stats.recent.length} calls on this node, oldest first`}>
+          <LatencyChart calls={stats.recent} median={stats.latencyMs.p50} />
+        </Panel>
+      )}
+
       {status.enabled && (
         <Panel title="Recent model calls" flush>
           {stats.recent.length === 0 ? (
@@ -351,7 +246,7 @@ export function ModelView() {
                   {stats.recent.map((c, i) => (
                     <tr key={`${c.ts}-${i}`}>
                       <td className="nowrap tabular">{formatTime(c.ts)}</td>
-                      <td>{c.purpose}{c.attempt > 1 ? ` (attempt ${c.attempt})` : ''}</td>
+                      <td>{(PURPOSES.find((p) => p.key === c.purpose) ?? { label: c.purpose }).label}{c.attempt > 1 ? ` (attempt ${c.attempt})` : ''}</td>
                       <td>{c.ok ? <span className="peer-status" data-p="online">OK</span> : <span className="field-error">{c.error}</span>}</td>
                       <td className="num">{formatDuration(c.latency_ms)}</td>
                       <td className="num">{formatInt(c.prompt_tokens)}</td>
@@ -390,8 +285,16 @@ export function ReplicationView() {
   const { api, ledgerVersion, peers } = useMesh();
   const toast = useToast();
   const rep = useLoader(() => api.replication(), [api, ledgerVersion]);
-  const ledger = useLoader(() => api.ledger(50), [api, ledgerVersion]);
+  const [ledgerTable, setLedgerTable] = useQueryParam('ltable', '');
+  const [ledgerOp, setLedgerOp] = useQueryParam('lop', '');
+  const [ledgerStatus, setLedgerStatus] = useQueryParam('lstatus', '');
+  const [ledgerLimit, setLedgerLimit] = useState(25);
+  const ledger = useLoader(
+    () => api.ledger(ledgerLimit, { table: ledgerTable, op: ledgerOp, status: ledgerStatus }),
+    [api, ledgerVersion, ledgerLimit, ledgerTable, ledgerOp, ledgerStatus],
+  );
   const [busy, setBusy] = useState(null);
+  const [conflictId, setConflictId] = useQueryParam('conflict', '');
 
   useEffect(() => {
     const t = setInterval(() => rep.reload(), 5000);
@@ -412,18 +315,6 @@ export function ReplicationView() {
     try {
       await api.syncNow();
       toast('Asked peers for anything this node is missing.');
-    } catch (e) {
-      toast(e.message, { tone: 'bad' });
-    } finally {
-      setBusy(null);
-    }
-  }
-  async function resolve(id) {
-    setBusy(id);
-    try {
-      await api.resolveConflict(id, 'Reviewed; local row kept');
-      toast('Conflict marked as reviewed.');
-      rep.reload();
     } catch (e) {
       toast(e.message, { tone: 'bad' });
     } finally {
@@ -490,7 +381,16 @@ export function ReplicationView() {
         </Panel>
       </div>
 
-      <Panel title="Conflicts" hint="Concurrent writes that could not both be kept. This node kept its own row." flush>
+      <ConflictDialog
+        id={conflictId || null}
+        onClose={() => setConflictId('')}
+        onResolved={(message) => {
+          toast(message);
+          setConflictId('');
+          rep.reload();
+        }}
+      />
+      <Panel title="Conflicts" hint="Changes from another node that this node refused. Until one is resolved, the nodes differ for that row." flush>
         {r.conflicts.length === 0 ? (
           <Empty title="No conflicts" icon={GitFork}>Conflicts happen when two partitioned nodes create the same unique value, such as a SKU.</Empty>
         ) : (
@@ -504,7 +404,7 @@ export function ReplicationView() {
                     <td translate="no">{c.peer_id}</td>
                     <td>{c.operation} {c.table_name}{c.row_data?.data?.name ? ` “${c.row_data.data.name}”` : ''}{c.row_data?.data?.sku ? ` (${c.row_data.data.sku})` : ''}</td>
                     <td className="break">{c.reason}</td>
-                    <td>{c.resolved ? <span className="muted">Reviewed: {c.resolution}</span> : <button type="button" className="btn small" onClick={() => resolve(c.id)} disabled={busy === c.id}>{busy === c.id ? 'Saving…' : 'Mark Reviewed'}</button>}</td>
+                    <td>{c.resolved ? <span className="muted break">{c.resolution}</span> : <button type="button" className="btn small" onClick={() => setConflictId(c.id)}>Resolve…</button>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -513,11 +413,42 @@ export function ReplicationView() {
         )}
       </Panel>
 
-      <Panel title="Ledger" hint="Latest entries in this node’s append-only mesh_log" flush>
+      <Panel
+        title="Ledger"
+        hint={ledger.data ? `${formatInt(ledger.data.total)} ${ledgerTable || ledgerOp || ledgerStatus ? 'matching entries' : 'entries'} in this node’s append-only mesh_log` : null}
+        flush
+      >
+        <div className="row ledger-filters">
+          <label className="row tight">
+            <span className="muted small">Table</span>
+            <select className="select" name="ltable" value={ledgerTable} onChange={(e) => { setLedgerTable(e.target.value); setLedgerLimit(25); }}>
+              <option value="">All tables</option>
+              {LEDGER_TABLES.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </label>
+          <label className="row tight">
+            <span className="muted small">Change</span>
+            <select className="select" name="lop" value={ledgerOp} onChange={(e) => { setLedgerOp(e.target.value); setLedgerLimit(25); }}>
+              <option value="">Any</option>
+              <option value="INSERT">Insert</option>
+              <option value="UPDATE">Update</option>
+              <option value="DELETE">Delete</option>
+            </select>
+          </label>
+          <label className="row tight">
+            <span className="muted small">Status</span>
+            <select className="select" name="lstatus" value={ledgerStatus} onChange={(e) => { setLedgerStatus(e.target.value); setLedgerLimit(25); }}>
+              <option value="">Any</option>
+              <option value="applied">Applied</option>
+              <option value="rejected">Rejected</option>
+              <option value="superseded">Superseded</option>
+            </select>
+          </label>
+        </div>
         {!ledger.data ? (
           <Loading />
         ) : ledger.data.entries.length === 0 ? (
-          <Empty title="Ledger is empty" />
+          <Empty title={ledgerTable || ledgerOp || ledgerStatus ? 'No entries match' : 'Ledger is empty'} />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -529,7 +460,7 @@ export function ReplicationView() {
                     <td className="nowrap tabular">{formatTime(e.applied_at)}</td>
                     <td translate="no">{e.origin}</td>
                     <td>{e.op.op} {e.op.table}{e.op.data?.name ? ` “${e.op.data.name}”` : ''}</td>
-                    <td>{e.status === 'applied' ? <span className="peer-status" data-p="online">Applied</span> : <span className="peer-status" data-p="offline">Rejected</span>}</td>
+                    <td>{e.status === 'applied' ? <span className="peer-status" data-p="online">Applied</span> : e.status === 'superseded' ? <span className="muted">Superseded</span> : <span className="peer-status" data-p="offline">Rejected</span>}</td>
                     <td className="mono small">{Object.entries(e.clock).map(([k, v]) => `${k}:${v}`).join(' ')}</td>
                     <td className="mono small" translate="no">{shortId(e.tx_id)}</td>
                   </tr>
@@ -538,7 +469,121 @@ export function ReplicationView() {
             </table>
           </div>
         )}
+        {ledger.data && ledger.data.entries.length > 0 && (
+          <div className="row timeline-more">
+            {ledger.data.total > ledger.data.entries.length && ledgerLimit < 1000 && (
+              <button type="button" className="btn small" onClick={() => setLedgerLimit((n) => Math.min(1000, n + 50))} disabled={ledger.loading}>
+                {ledger.loading ? 'Loading…' : `Show ${formatInt(Math.min(50, ledger.data.total - ledger.data.entries.length))} More`}
+              </button>
+            )}
+            <span className="muted small">Showing the latest {formatInt(ledger.data.entries.length)} of {formatInt(ledger.data.total)}</span>
+          </div>
+        )}
       </Panel>
+
+      <StoragePanel />
     </>
   );
+}
+
+const LEDGER_TABLES = ['categories', 'items', 'suppliers', 'item_suppliers', 'stock_movements', 'purchase_orders'];
+
+// ================================================================ model latency chart
+
+// Fixed order: the colour follows the purpose, never its rank.
+const PURPOSES = [
+  { key: 'dialogue', label: 'Agent message', color: 'var(--viz-1)' },
+  { key: 'plan', label: 'Plan', color: 'var(--viz-2)' },
+  { key: 'plan-repair', label: 'Plan repair', color: 'var(--viz-3)' },
+];
+const OTHER_PURPOSE = { key: 'other', label: 'Other', color: 'var(--ink-3)' };
+
+function LatencyChart({ calls, median }) {
+  const [ref, width] = useWidth(720);
+  const [active, setActive] = useState(null);
+  const rows = [...calls].reverse(); // oldest first, left to right
+  const purposeOf = (c) => PURPOSES.find((p) => p.key === c.purpose) ?? OTHER_PURPOSE;
+  const present = [...PURPOSES, OTHER_PURPOSE].filter((p) => rows.some((c) => purposeOf(c) === p));
+  const H = 220;
+  const pad = { top: 12, right: 12, bottom: 26, left: 40 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+  const max = niceMax(Math.max(...rows.map((c) => c.latency_ms / 1000)));
+  const ticks = [0, 1, 2, 3, 4].map((i) => (max / 4) * i);
+  const step = plotW / rows.length;
+  const x = (i) => pad.left + step * (i + 0.5);
+  const y = (sec) => pad.top + plotH - (sec / max) * plotH;
+  const hot = active !== null ? rows[active] : null;
+  const describe = (c) => `${formatTime(c.ts)}, ${purposeOf(c).label.toLowerCase()}: ${formatDuration(c.latency_ms)}${c.prompt_tokens ? `, ${formatInt(c.prompt_tokens)} prompt tokens` : ''}${c.ok ? '' : ', failed'}`;
+
+  return (
+    <div className="viz">
+      <ul className="legend" aria-label="Purpose">
+        {present.map((p) => (
+          <li key={p.key}><i style={{ background: p.color }} aria-hidden="true" />{p.label}</li>
+        ))}
+        {median !== null && <li><i className="legend-ref" aria-hidden="true" />Median {formatDuration(median)}</li>}
+      </ul>
+      <div className="viz-plot" ref={ref} onMouseLeave={() => setActive(null)}>
+        <svg width={width} height={H} role="group" aria-label="Latency of each recent model call, oldest first, coloured by purpose">
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} className={t === 0 ? 'viz-axis' : 'viz-grid'} />
+              <text x={pad.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="viz-tick">{formatNumber(t)} s</text>
+            </g>
+          ))}
+          {median !== null && <line x1={pad.left} x2={width - pad.right} y1={y(median / 1000)} y2={y(median / 1000)} className="viz-ref" />}
+          <text x={pad.left} y={H - 8} className="viz-tick">{formatTime(rows[0].ts)}</text>
+          <text x={width - pad.right} y={H - 8} textAnchor="end" className="viz-tick">{formatTime(rows.at(-1).ts)}</text>
+          {hot && <line x1={x(active)} x2={x(active)} y1={pad.top} y2={pad.top + plotH} className="viz-cross" />}
+          {rows.map((c, i) => {
+            const p = purposeOf(c);
+            return (
+              <g key={`${c.ts}-${i}`}>
+                <circle cx={x(i)} cy={y(c.latency_ms / 1000)} r={active === i ? 7 : 5.5} fill={c.ok ? p.color : 'var(--surface)'} stroke={c.ok ? 'var(--surface)' : p.color} strokeWidth="2" />
+                <rect
+                  x={x(i) - step / 2}
+                  y={pad.top}
+                  width={step}
+                  height={plotH}
+                  className="viz-hit"
+                  tabIndex={0}
+                  role={c.task_id ? 'link' : 'img'}
+                  aria-label={`${describe(c)}${c.task_id ? '. Open the task.' : ''}`}
+                  onMouseEnter={() => setActive(i)}
+                  onFocus={() => setActive(i)}
+                  onBlur={() => setActive(null)}
+                  onClick={() => c.task_id && navigate(`/tasks/${c.task_id}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && c.task_id) navigate(`/tasks/${c.task_id}`);
+                  }}
+                  style={{ cursor: c.task_id ? 'pointer' : 'default' }}
+                />
+              </g>
+            );
+          })}
+        </svg>
+        {hot && (
+          <div className="viz-tip" style={{ left: Math.min(Math.max(x(active), 90), width - 90) }} aria-hidden="true">
+            <span className="viz-tip-title">{formatTime(hot.ts)} · {purposeOf(hot).label}</span>
+            <span className="viz-tip-row"><i style={{ background: purposeOf(hot).color }} /><strong>{formatDuration(hot.latency_ms)}</strong>{hot.ok ? '' : ' · failed'}</span>
+            {hot.prompt_tokens ? <span className="viz-tip-row"><strong>{formatInt(hot.prompt_tokens)}</strong> prompt tokens, <strong>{formatInt(hot.completion_tokens)}</strong> in the answer</span> : null}
+          </div>
+        )}
+      </div>
+      <p className="small muted" style={{ margin: 0 }}>{promptNote(rows)}The table below lists the same calls.</p>
+    </div>
+  );
+}
+
+/** A sentence comparing prompt sizes, from the calls shown; empty when one kind is missing. */
+function promptNote(rows) {
+  const avg = (key) => {
+    const list = rows.filter((c) => c.purpose === key && c.prompt_tokens);
+    return list.length ? list.reduce((n, c) => n + c.prompt_tokens, 0) / list.length : null;
+  };
+  const plan = avg('plan');
+  const talk = avg('dialogue');
+  if (!plan || !talk) return '';
+  return `Plans send the inventory with the request: their prompts average ${formatInt(plan)} tokens here, against ${formatInt(talk)} for an agent message. `;
 }

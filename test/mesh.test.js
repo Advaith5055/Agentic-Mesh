@@ -3,30 +3,7 @@ import assert from 'node:assert/strict';
 import { createMeshNode } from '../src/node.js';
 import { openDatabase } from '../src/db/database.js';
 import { MemoryNetwork, MemoryTransport, Topics } from '../src/p2p/transport.js';
-import { mockClient, waitFor, count, testConfig } from './helpers.js';
-
-async function startMesh(specs) {
-  const network = new MemoryNetwork();
-  const nodes = {};
-  for (const [nodeId, role, replies = [], extra = {}] of specs) {
-    const client = mockClient(replies);
-    client.listModels = async () => ({ available: true, models: [{ name: 'mock-model' }], error: null });
-    client.version = async () => 'mock';
-    client.host = 'mock://ollama';
-    nodes[nodeId] = createMeshNode(testConfig(nodeId, role, extra), {
-      transport: new MemoryTransport(network, `peer-${nodeId}`),
-      modelClient: client,
-      db: openDatabase(':memory:'),
-    });
-  }
-  for (const node of Object.values(nodes)) await node.start();
-  // wait until everyone sees everyone online
-  await waitFor(
-    () => Object.values(nodes).every((n) => n.presence.online().length === specs.length - 1),
-    { message: 'peers online' },
-  );
-  return { network, nodes, stop: () => Promise.all(Object.values(nodes).map((n) => n.stop())) };
-}
+import { mockClient, waitFor, count, testConfig, startMesh } from './helpers.js';
 
 const planCategory = (name) => ({ summary: `Create ${name}`, operations: [{ op: 'INSERT', table: 'categories', data: { name } }] });
 
@@ -56,7 +33,9 @@ test('end to end: planner plans, operator approves, executor commits, every repl
     const snapshot = (n) => JSON.stringify(n.db.prepare('SELECT * FROM items').all());
     assert.equal(snapshot(planner), snapshot(executor));
     assert.equal(snapshot(peer), snapshot(executor));
-    assert.deepEqual(peer.replicator.getClock(), { 'executor-1': 2 });
+    assert.deepEqual(peer.replicator.getClock(), { 'executor-1': 3 }, 'category, item and opening-stock movement');
+    const movements = (n) => JSON.stringify(n.db.prepare('SELECT * FROM stock_movements').all());
+    assert.equal(movements(peer), movements(executor));
 
     const types = new Set(planner.activity.list({ taskId: task.id }).map((e) => `${e.node_id}:${e.type}`));
     assert.ok(types.has('planner-1:AGENT_PROPOSAL'));
@@ -84,10 +63,12 @@ test('reordered delivery: an item that arrives before its category waits in the 
   const mesh = await startMesh([['alpha', 'peer'], ['delta', 'peer']]);
   try {
     const { alpha, delta } = mesh.nodes;
-    // delay alpha's first transaction to delta by 150 ms
+    // delay alpha's first transaction (and any catch-up sync) to delta by 150 ms
     let delayed = false;
     mesh.network.delayFor = (from, to, topic, msg) => {
-      if (topic === Topics.TRANSACTIONS && to === 'peer-delta' && msg.op?.table === 'categories' && !delayed) {
+      if (to !== 'peer-delta') return 0;
+      if (topic === Topics.SYNC) return 150;
+      if (topic === Topics.TRANSACTIONS && msg.op?.table === 'categories' && !delayed) {
         delayed = true;
         return 150;
       }
@@ -165,8 +146,8 @@ test('a validator node independently re-checks proposals and votes', async () =>
       () => planner.activity.list({ taskId: task.id }).some((e) => e.node_id === 'validator-1' && e.type === 'AGENT_VERIFICATION'),
       { message: 'validator vote' },
     );
-    const vote = planner.activity.list({ taskId: task.id }).find((e) => e.node_id === 'validator-1');
-    assert.equal(vote.data.vote, 'pass');
+    const vote = planner.activity.list({ taskId: task.id }).find((e) => e.node_id === 'validator-1' && e.type === 'AGENT_VERIFICATION');
+    assert.equal(vote.data.vote, 'pass', vote.message);
     assert.equal(count(mesh.nodes['validator-1'].db, 'categories'), 0, 'validator never writes');
   } finally {
     await mesh.stop();

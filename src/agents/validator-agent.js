@@ -11,6 +11,8 @@ import { validateOperation } from '../db/validator.js';
 import { applyOperation } from '../db/sql.js';
 import { APP_DDL } from '../db/schema.js';
 import { assessRisk } from './risk.js';
+import { staleRow } from './speculative.js';
+import { planHash } from '../mesh/workflow.js';
 import { ActivityType } from './activity.js';
 
 const AUDIT_SCHEMA = {
@@ -42,6 +44,8 @@ export class ValidatorAgent {
     try {
       steps.forEach((step, i) => {
         if (problems.length) return;
+        const stale = staleRow(this.db, step.op, step.before);
+        if (stale) return problems.push(`step ${i + 1}: ${stale.message}`);
         const check = validateOperation(this.db, step.op);
         if (!check.ok) problems.push(`step ${i + 1}: ${check.errors.map((e) => e.message).join('; ')}`);
         else applyOperation(this.db, step.op);
@@ -58,7 +62,7 @@ export class ValidatorAgent {
       vote === 'pass'
         ? `Independent check on ${this.nodeId}: all ${steps.length} step${steps.length === 1 ? '' : 's'} valid on this replica; risk ${risk.level} (${risk.reasons.join(', ')})`
         : `Independent check on ${this.nodeId} found a problem: ${problems[0]}`,
-      { taskId: event.task_id, level: vote === 'pass' ? 'info' : 'warn', data: { vote, risk, elapsedMs, reviewer: this.nodeId } },
+      { taskId: event.task_id, level: vote === 'pass' ? 'info' : 'warn', data: { vote, risk, elapsedMs, reviewer: this.nodeId, plan_hash: planHash(steps.map((s) => s.op)) } },
     );
   }
 

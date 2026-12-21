@@ -30,10 +30,10 @@ export const PLAN_SCHEMA = {
         type: 'object',
         properties: {
           op: { type: 'string', enum: ['INSERT', 'UPDATE', 'DELETE'] },
-          table: { type: 'string', enum: ['categories', 'items', 'suppliers', 'item_suppliers'] },
+          table: { type: 'string', enum: ['categories', 'items', 'suppliers', 'item_suppliers', 'stock_movements', 'purchase_orders'] },
           where: {
             type: 'object',
-            properties: { sku: str, name: str, category: str, item_sku: str, supplier: str },
+            properties: { sku: str, name: str, category: str, item_sku: str, supplier: str, status: { type: 'string', enum: ['ordered', 'received', 'cancelled'] } },
             additionalProperties: false,
           },
           data: {
@@ -43,11 +43,17 @@ export const PLAN_SCHEMA = {
               sku: str,
               price: relative,
               stock: relative,
+              reorder_level: relative,
               category: str,
               description: str,
               contact_email: str,
               item_sku: str,
               supplier: str,
+              change: { type: 'integer' },
+              reason: { type: 'string', enum: ['sale', 'delivery', 'correction', 'waste', 'return'] },
+              note: str,
+              quantity: { type: 'integer' },
+              status: { type: 'string', enum: ['ordered', 'received', 'cancelled'] },
             },
             additionalProperties: false,
           },
@@ -76,6 +82,9 @@ Rules:
 - To link an item to a supplier, INSERT into item_suppliers {"item_sku": "<sku>", "supplier": "<supplier name>"}.
 - Give an item's category by name: "category": "<category name>".
 - If a category or supplier does not exist yet, INSERT it before the rows that use it.
+- When stock is sold, delivered, wasted or returned, INSERT into stock_movements {"item_sku": "<sku>", "change": <units>, "reason": "sale"|"delivery"|"waste"|"return"}. Do not also UPDATE the stock; the movement does that.
+- To order more of an item from its supplier, INSERT into purchase_orders {"item_sku": "<sku>", "quantity": <units>}. This does not change stock. When the order arrives, UPDATE purchase_orders with "where": {"item_sku": "<sku>", "status": "ordered"} and "data": {"status": "received"}.
+- reorder_level is the stock at or below which an item counts as low.
 - For relative changes write {"$mul": 1.1} (10% more) or {"$add": -5} (5 less).
 - Prices are numbers greater than 0. Stock is a whole number, 0 or more.
 - If the request only asks a question or needs no change, answer it in "summary" and return "operations": [].
@@ -102,6 +111,16 @@ const EXAMPLES = [
       operations: [
         { op: 'UPDATE', table: 'items', where: { category: 'Snacks' }, data: { price: { $mul: 0.95 } } },
         { op: 'INSERT', table: 'item_suppliers', data: { item_sku: 'NUT-02', supplier: 'Acme Foods' } },
+      ],
+    },
+  },
+  {
+    user: 'Existing data:\nCategories: Beverages (2 items)\nSuppliers: none\nItems (sku: name, price, stock): MLK-01: Oat Milk, 2.2, 4; TEA-01: Green Tea, 4.5, 10\nLow stock: MLK-01\n\nRequest: We sold 3 green tea and 24 oat milk arrived',
+    assistant: {
+      summary: 'Record the sale of 3 Green Tea and the delivery of 24 Oat Milk.',
+      operations: [
+        { op: 'INSERT', table: 'stock_movements', data: { item_sku: 'TEA-01', change: -3, reason: 'sale' } },
+        { op: 'INSERT', table: 'stock_movements', data: { item_sku: 'MLK-01', change: 24, reason: 'delivery' } },
       ],
     },
   },
@@ -145,19 +164,35 @@ export function buildContext(db, prompt) {
 
   const itemText = items.length ? items.map((i) => `${i.sku}: ${i.name}, ${i.price}, ${i.stock}`).join('; ') : 'none';
   const more = totalItems > items.length ? ` (showing ${items.length} of ${totalItems})` : '';
+  const low = db.prepare('SELECT sku FROM items WHERE stock <= reorder_level ORDER BY stock, name LIMIT 20').all().map((r) => r.sku);
   return {
-    text: `Categories: ${categories.join(', ') || 'none'}\nSuppliers: ${suppliers.join(', ') || 'none'}\nItems (sku: name, price, stock)${more}: ${itemText}`,
+    text:
+      `Categories: ${categories.join(', ') || 'none'}\nSuppliers: ${suppliers.join(', ') || 'none'}\nItems (sku: name, price, stock)${more}: ${itemText}` +
+      (low.length ? `\nLow stock: ${low.join(', ')}` : ''),
     counts: { categories: categories.length, suppliers: suppliers.length, items: items.length, totalItems },
   };
 }
 
-export function buildPlannerMessages(contextText, prompt) {
+/**
+ * feedback (optional): a reviewing agent's objection to an earlier plan, used when the planner
+ * agent decides to revise. The earlier plan is described in plain steps, not as JSON, so the
+ * model writes a fresh plan instead of copying the old one.
+ */
+export function buildPlannerMessages(contextText, prompt, feedback = null) {
   const messages = [{ role: 'system', content: PLANNER_SYSTEM_PROMPT }];
   for (const example of EXAMPLES) {
     messages.push({ role: 'user', content: example.user });
     messages.push({ role: 'assistant', content: JSON.stringify(example.assistant) });
   }
-  messages.push({ role: 'user', content: `Existing data:\n${contextText}\n\nRequest: ${prompt}` });
+  let content = `Existing data:\n${contextText}\n\nRequest: ${prompt}`;
+  if (feedback) {
+    const previous = (feedback.previousSteps ?? []).map((d, i) => `${i + 1}. ${d}`).join('\n') || '(none)';
+    content +=
+      `\n\nAn earlier plan for this request was:\n${previous}\n` +
+      `The reviewing agent objected: "${String(feedback.text).slice(0, 500)}"\n` +
+      'Write a corrected plan that still does exactly what the request asks and addresses the objection.';
+  }
+  messages.push({ role: 'user', content });
   return messages;
 }
 
@@ -167,6 +202,7 @@ function repairHint(error) {
   if (field === 'category_id') return 'give the item "category": "<category name>" (an existing category, or one this plan inserts first)';
   if (field === 'item_id') return 'use "item_sku" with the SKU of an existing item, or one this plan inserts first';
   if (field === 'supplier_id') return 'use "supplier" with the name of an existing supplier, or one this plan inserts first';
+  if (error.code === 'RANGE' && /Not enough stock/.test(error.message)) return 'the item does not have that many units; check the number in the request';
   switch (error.code) {
     case 'UNIQUE':
     case 'DUPLICATE_KEY':

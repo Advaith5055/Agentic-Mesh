@@ -82,7 +82,7 @@ export function loadConfig(overrides = {}, { argv = process.argv, readEnvFiles =
     dataDir,
     dbFile: path.join(dataDir, 'mesh.db'),
     ollama: {
-      host: (env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/$/, ''),
+      host: normalizeOllamaHost(env.OLLAMA_HOST),
       model: env.OLLAMA_MODEL || 'qwen2.5-coder:1.5b',
       timeoutMs: toInt(env.OLLAMA_TIMEOUT_MS, 90_000),
       maxRetries: Math.min(3, Math.max(0, toInt(env.OLLAMA_MAX_RETRIES, 1))),
@@ -96,6 +96,9 @@ export function loadConfig(overrides = {}, { argv = process.argv, readEnvFiles =
       autoExecuteOnApprove: toBool(env.AUTO_EXECUTE_ON_APPROVE, true),
       executorPeer: env.EXECUTOR_NODE_ID || '',
       maxPlanSteps: toInt(env.MAX_PLAN_STEPS, 12),
+      // Off by default: when on, the planner's agent drafts purchase orders by itself as stock runs low.
+      autoReorder: toBool(env.AUTO_REORDER, false),
+      autoReorderIntervalMs: Math.max(5_000, toInt(env.AUTO_REORDER_INTERVAL_MS, 60_000)),
     },
     mesh: {
       // Shared by every node in one mesh. Approval tokens are HMACs made with it, so an
@@ -106,9 +109,29 @@ export function loadConfig(overrides = {}, { argv = process.argv, readEnvFiles =
       onlineAfterMs: toInt(env.PEER_ONLINE_MS, 12_000),
       offlineAfterMs: toInt(env.PEER_OFFLINE_MS, 30_000),
     },
+    agent: {
+      // Each node's agent has its own name, character and model settings (its "brain").
+      name: env.AGENT_NAME || '',
+      persona: env.AGENT_PERSONA || '',
+      temperature: Math.min(1, Math.max(0, Number.parseFloat(env.AGENT_TEMPERATURE ?? '') || 0.2)),
+      // Planner agents discuss every data-changing plan with a reviewing agent before approval.
+      dialogue: toBool(env.AGENT_DIALOGUE, true),
+      // grounded: agree/object follows the agents' tool evidence (default); model: the model decides.
+      policy: String(env.AGENT_POLICY || 'grounded').toLowerCase() === 'model' ? 'model' : 'grounded',
+      maxTurns: Math.min(12, Math.max(2, toInt(env.AGENT_MAX_TURNS, 6))),
+      replyTimeoutMs: toInt(env.AGENT_REPLY_TIMEOUT_MS, 120_000),
+    },
+    // Diagnostic logs older than this many days are moved to DATA_DIR/archive. 0 keeps everything.
+    archive: {
+      afterDays: Math.max(0, toInt(env.ARCHIVE_AFTER_DAYS, 0)),
+      intervalMs: Math.max(60_000, toInt(env.ARCHIVE_INTERVAL_MS, 6 * 3_600_000)),
+      dir: path.join(dataDir, 'archive'),
+    },
     validatorAuditIntervalMs: toInt(env.VALIDATOR_AUDIT_INTERVAL_MS, 0),
     cors: toList(env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174'),
     apiKey: env.MESH_API_KEY || '',
+    // How long a signed-in operator's session lasts. Sign-in itself turns on with the first operator account.
+    sessionHours: Math.min(168, Math.max(1, toInt(env.SESSION_HOURS, 12))),
     serveDashboards: toBool(env.SERVE_DASHBOARDS, true),
     logLevel: env.LOG_LEVEL || 'info',
   };
@@ -118,4 +141,28 @@ export function loadConfig(overrides = {}, { argv = process.argv, readEnvFiles =
   config.usingDefaultSecret = PLACEHOLDERS.includes(config.mesh.secret);
   config.weakSecret = !config.usingDefaultSecret && config.mesh.secret.length < 16;
   return config;
+}
+
+/**
+ * Accepts Ollama server-style OLLAMA_HOST values (such as "0.0.0.0", ":11434", or "host:port")
+ * and turns them into a fetch-ready client base URL.
+ */
+export function normalizeOllamaHost(value) {
+  let raw = String(value ?? '').trim().replace(/\/+$/, '');
+  if (!raw) return 'http://127.0.0.1:11434';
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
+  if (!hasScheme) {
+    if (raw === '::') raw = '[::]';
+    else if (raw.startsWith(':')) raw = `127.0.0.1${raw}`;
+    raw = `http://${raw}`;
+  }
+  try {
+    const url = new URL(raw);
+    const bindAll = url.hostname === '0.0.0.0' || url.hostname === '[::]' || url.hostname === '::';
+    if (bindAll) url.hostname = '127.0.0.1';
+    if ((!hasScheme || bindAll) && !url.port) url.port = '11434';
+    return `${url.origin}${url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return raw;
+  }
 }

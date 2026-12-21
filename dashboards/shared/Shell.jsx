@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Menu } from 'lucide-react';
+import { Menu, Monitor, Moon, Search, Sun, Unplug } from 'lucide-react';
 import { useMesh } from './store.jsx';
 import { useRoute } from './router.js';
-import { MeshMark, Notice, ROLE_LABELS } from './ui.jsx';
+import { MeshMark, Notice, ROLE_LABELS, useToast } from './ui.jsx';
+import { formatTime } from './format.js';
 import { getApiKey, getOperator, saveNodeUrl, setApiKey, setOperator } from './api.js';
+import { accountRole, useSession } from './session.jsx';
+import { useTheme } from './theme.js';
+import { Palette, PALETTE_KEYS } from './Palette.jsx';
 
 const CONNECTION_TEXT = {
   connecting: 'Connecting…',
@@ -16,11 +20,22 @@ export function Shell({ app, consoleName, nav, title, actions, children }) {
   const { status, connection, error, api } = useMesh();
   const { path } = useRoute();
   const [menu, setMenu] = useState(false);
+  const [palette, setPalette] = useState(false);
 
   const toggleRef = useRef(null);
   const sidebarRef = useRef(null);
 
   useEffect(() => setMenu(false), [path]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPalette((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   useEffect(() => {
     if (!menu) return;
     // Opening the menu moves focus into it; Esc closes it and returns focus to the menu button.
@@ -79,6 +94,11 @@ export function Shell({ app, consoleName, nav, title, actions, children }) {
           </button>
           <h1>{title}</h1>
           {actions}
+          <button type="button" className="palette-trigger" onClick={() => setPalette(true)} aria-keyshortcuts={PALETTE_KEYS === '⌘K' ? 'Meta+K' : 'Control+K'}>
+            <Search aria-hidden="true" />
+            <span className="palette-trigger-text">Jump to…</span>
+            <kbd>{PALETTE_KEYS}</kbd>
+          </button>
           <span className="conn" data-state={connection} role="status" aria-live="polite">
             <span className="dot" aria-hidden="true" />
             {CONNECTION_TEXT[connection]}
@@ -100,12 +120,14 @@ export function Shell({ app, consoleName, nav, title, actions, children }) {
               {app === 'planner' ? 'planner or peer' : 'executor or peer'} nodes, so some actions will be refused.
             </Notice>
           )}
+          {status?.faults?.isolated && <IsolationNotice until={status.faults.until} />}
           {status?.warnings?.map((w) => (
-            <Notice key={w} tone="warn">{w}</Notice>
+            <Notice key={w} tone="warn" slim>{w}</Notice>
           ))}
           {children}
         </main>
       </div>
+      <Palette open={palette} onClose={() => setPalette(false)} nav={nav} />
     </div>
   );
 }
@@ -113,6 +135,7 @@ export function Shell({ app, consoleName, nav, title, actions, children }) {
 function SidebarFoot({ app, status, connection, baseUrl }) {
   const [address, setAddress] = useState(baseUrl);
   const [operator, setOperatorState] = useState(getOperator());
+  const session = useSession();
 
   const connect = (e) => {
     e.preventDefault();
@@ -135,6 +158,19 @@ function SidebarFoot({ app, status, connection, baseUrl }) {
           {status ? `${ROLE_LABELS[status.role]} node · ${status.node_id}` : 'Not connected'}
         </div>
       </div>
+      {session.operator && (
+        <div className="signed-in">
+          <span>
+            Signed in as <strong translate="no">{session.operator.name}</strong>
+            <span className="muted"> · {accountRole(session.operator.role)}</span>
+          </span>
+          <button type="button" className="btn small ghost" onClick={session.signOut}>Sign Out</button>
+        </div>
+      )}
+      <ThemeSwitch />
+      <details open={!status || status.api_key_required || undefined}>
+        <summary>{session.operator ? 'Connection' : 'Connection and operator'}</summary>
+        <div className="stack" style={{ gap: '.75rem' }}>
       <form onSubmit={connect} className="stack" style={{ gap: '.375rem' }}>
         <label>
           Node address
@@ -154,6 +190,7 @@ function SidebarFoot({ app, status, connection, baseUrl }) {
           <button type="submit" className="btn small">Connect to Node</button>
         )}
       </form>
+      {!session.operator && (
       <label>
         Operator name (for the audit trail)
         <input
@@ -168,7 +205,10 @@ function SidebarFoot({ app, status, connection, baseUrl }) {
           placeholder="e.g. Lab operator…"
         />
       </label>
+      )}
       {status?.api_key_required && <ApiKeyField />}
+        </div>
+      </details>
     </div>
   );
 }
@@ -194,5 +234,62 @@ function ApiKeyField() {
         placeholder="MESH_API_KEY value…"
       />
     </label>
+  );
+}
+
+/** Shown on every page while a scenario has cut this node off from the mesh. */
+function IsolationNotice({ until }) {
+  const { api, reload } = useMesh();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Notice
+      tone="warn"
+      role="status"
+      action={
+        <button
+          type="button"
+          className="btn small"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await api.heal();
+              await reload();
+            } catch (e) {
+              toast(e.message, { tone: 'bad' });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <Unplug aria-hidden="true" />
+          Reconnect now
+        </button>
+      }
+    >
+      <strong>This node is cut off from the mesh.</strong>
+      <span>The fault switch (used by the partition scenario) is dropping its mesh messages. It reconnects on its own at {formatTime(until)}.</span>
+    </Notice>
+  );
+}
+
+const THEME_CHOICES = [
+  { id: 'system', label: 'System', icon: Monitor },
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
+];
+
+function ThemeSwitch() {
+  const [theme, setTheme] = useTheme();
+  return (
+    <div className="theme-switch" role="group" aria-label="Colour theme">
+      {THEME_CHOICES.map(({ id, label, icon: Icon }) => (
+        <button key={id} type="button" aria-pressed={theme === id} onClick={() => setTheme(id)}>
+          <Icon aria-hidden="true" />
+          {label}
+        </button>
+      ))}
+    </div>
   );
 }

@@ -5,6 +5,7 @@ import { resolveNodeUrl } from './api.js';
 import { match, useRoute } from './router.js';
 import { Shell } from './Shell.jsx';
 import { Notice, ToastProvider } from './ui.jsx';
+import { SessionGate } from './session.jsx';
 import './styles.css';
 
 /**
@@ -16,9 +17,11 @@ export function startDashboard({ app, consoleName, defaultNodeUrl, routes, nav }
   createRoot(document.getElementById('root')).render(
     <StrictMode>
       <ToastProvider>
-        <MeshProvider baseUrl={baseUrl}>
-          <Router app={app} consoleName={consoleName} routes={routes} nav={nav} />
-        </MeshProvider>
+        <SessionGate baseUrl={baseUrl} consoleName={consoleName}>
+          <MeshProvider baseUrl={baseUrl}>
+            <Router app={app} consoleName={consoleName} routes={routes} nav={nav} />
+          </MeshProvider>
+        </SessionGate>
       </ToastProvider>
     </StrictMode>,
   );

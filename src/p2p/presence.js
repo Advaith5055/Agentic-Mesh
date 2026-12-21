@@ -47,6 +47,7 @@ export class PeerDirectory extends EventEmitter {
       uptimeS: message.uptime_s ?? null,
       version: message.version ?? null,
       multiaddrs: message.multiaddrs ?? [],
+      agent: message.agent ?? null,
     };
     const existing = this.peers.get(message.node_id);
     if (existing && existing.peer_id && fromPeerId && existing.peer_id !== fromPeerId && this.#status(existing) === 'online') {

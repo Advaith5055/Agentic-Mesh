@@ -90,10 +90,10 @@ export function Loading({ label = 'Loading…' }) {
   );
 }
 
-export function Notice({ tone = 'info', children, action }) {
+export function Notice({ tone = 'info', children, action, slim = false, role }) {
   const Icon = { info: Info, warn: AlertTriangle, bad: CircleAlert, ok: CircleCheck }[tone];
   return (
-    <div className={`notice ${tone}`} role={tone === 'bad' ? 'alert' : undefined}>
+    <div className={`notice ${tone}${slim ? ' slim' : ''}`} role={role ?? (tone === 'bad' ? 'alert' : undefined)}>
       <Icon aria-hidden="true" />
       <div className="stack" style={{ gap: '.25rem' }}>{children}</div>
       {action}
@@ -153,6 +153,7 @@ export const useToast = () => useContext(ToastContext);
 /** Native <dialog> with focus trapping by the browser; returns focus to the opener on close. */
 export function ConfirmDialog({ open, title, children, confirmLabel, tone = 'primary', onConfirm, onCancel, busy = false }) {
   const ref = useRef(null);
+  const titleId = useId();
   const opener = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -166,9 +167,9 @@ export function ConfirmDialog({ open, title, children, confirmLabel, tone = 'pri
     }
   }, [open]);
   return (
-    <dialog ref={ref} className="dialog" onCancel={(e) => { e.preventDefault(); onCancel(); }} aria-labelledby="confirm-title">
+    <dialog ref={ref} className="dialog" onCancel={(e) => { e.preventDefault(); onCancel(); }} aria-labelledby={titleId}>
       <div className="dialog-body">
-        <h2 id="confirm-title">{title}</h2>
+        <h2 id={titleId}>{title}</h2>
         <div className="secondary">{children}</div>
         <div className="dialog-actions">
           <button type="button" className="btn ghost" onClick={onCancel}>

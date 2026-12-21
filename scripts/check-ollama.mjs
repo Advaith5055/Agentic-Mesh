@@ -64,7 +64,13 @@ const activity = new ActivityLog({ db, nodeId: 'model-check', role: 'planner' })
 const planner = new Planner({ db, client, activity, maxSteps: config.workflow.maxPlanSteps });
 
 const CASES = [
-  { prompt: 'Add a Snacks category with Salted Almonds (SKU NUT-01) at 6.25, 40 in stock', expect: (p) => p.steps.length === 2 },
+  {
+    prompt: 'Add a Snacks category with Salted Almonds (SKU NUT-01) at 6.25, 40 in stock',
+    expect: (p) =>
+      p.steps.filter((s) => !s.paired).length === 2 &&
+      p.steps.some((s) => s.op.table === 'categories' && s.op.op === 'INSERT' && s.op.data.name === 'Snacks') &&
+      p.steps.some((s) => s.op.table === 'items' && s.op.op === 'INSERT' && s.op.data.sku === 'NUT-01' && s.op.data.price === 6.25 && s.op.data.stock === 40),
+  },
   { prompt: 'Make all beverages 10% more expensive and rename Black Coffee to House Coffee', expect: (p) => p.steps.length === 3 },
   { prompt: 'How many items are in the Beverages category?', expect: (p) => p.steps.length === 0 },
 ];

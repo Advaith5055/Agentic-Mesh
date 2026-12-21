@@ -11,6 +11,7 @@
  * that the audit chain verifies on both. The default request adds a clearly labelled DEMO
  * category and item, with a unique SKU so the demo can be run more than once.
  */
+import { sessionHeaders } from './lib/session.mjs';
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
@@ -34,6 +35,7 @@ async function call(base, method, path, body) {
   const headers = { accept: 'application/json', 'x-operator': 'Demo script' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (apiKey) headers['x-api-key'] = apiKey;
+  Object.assign(headers, await sessionHeaders(base));
   let res;
   try {
     res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
@@ -65,13 +67,14 @@ try {
   const taskId = created.task?.id ?? created.taskId;
   if (!taskId) throw new Error(`Unexpected reply: ${JSON.stringify(created)}`);
 
-  const planned = await waitFor('a plan', async () => {
+  const planned = await waitFor('a plan and agent review', async () => {
     const { task } = await call(plannerUrl, 'GET', `/api/tasks/${taskId}`);
-    return task.status === 'QUEUED' ? null : task;
+    return task.status === 'QUEUED' || task.status === 'PLANNED' ? null : task;
   });
   if (planned.status === 'FAILED') throw new Error(`Planning failed: ${planned.error}`);
   say(`Planned by ${planned.plan_source === 'template' ? 'the template cache' : 'the local model'} in ${planned.model_latency_ms ?? '?'} ms, risk ${planned.risk_level}:`);
   for (const step of planned.steps) console.log(`           - ${step.description}`);
+  if (planned.agent_review?.outcome) say(`Agent review: ${planned.agent_review.outcome}${planned.agent_review.reason ? ` (${planned.agent_review.reason})` : ''}`);
 
   if (planned.status === 'AWAITING_APPROVAL') {
     await call(plannerUrl, 'POST', `/api/tasks/${taskId}/approve`, { note: 'Approved by scripts/demo.mjs' });

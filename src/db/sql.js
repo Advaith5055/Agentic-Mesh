@@ -22,8 +22,22 @@ export function applyOperation(db, operation) {
     return db.prepare(sql).run(...columns.map((c) => data[c]));
   }
 
+  // Repair operations (conflict resolution): state-setting, so they give the same result on a
+  // replica that has the row, has a different version of it, or does not have it.
+  if (op === 'PUT') {
+    const columns = Object.keys(spec.columns).filter((c) => data[c] !== undefined);
+    const rest = columns.filter((c) => !spec.primaryKey.includes(c));
+    const sql =
+      `INSERT INTO ${quoteIdent(table)} (${columns.map(quoteIdent).join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) ` +
+      `ON CONFLICT (${spec.primaryKey.map(quoteIdent).join(', ')}) ` +
+      (rest.length ? `DO UPDATE SET ${rest.map((c) => `${quoteIdent(c)} = excluded.${quoteIdent(c)}`).join(', ')}` : 'DO NOTHING');
+    return db.prepare(sql).run(...columns.map((c) => data[c]));
+  }
+
   const keyWhere = spec.primaryKey.map((c) => `${quoteIdent(c)} = ?`).join(' AND ');
   const keyValues = spec.primaryKey.map((c) => key[c]);
+
+  if (op === 'REMOVE') return db.prepare(`DELETE FROM ${quoteIdent(table)} WHERE ${keyWhere}`).run(...keyValues);
 
   if (op === 'UPDATE') {
     const columns = Object.keys(data).filter((c) => spec.columns[c]);

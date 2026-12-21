@@ -22,6 +22,14 @@ export function openDatabase(file) {
 function migrate(db) {
   db.exec(SYSTEM_DDL);
   db.exec(APP_DDL);
+  // Version 2: columns added to existing tables (CREATE TABLE IF NOT EXISTS leaves old tables as they were).
+  const hasColumn = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  if (!hasColumn('tasks', 'agent_review')) db.exec('ALTER TABLE tasks ADD COLUMN agent_review TEXT');
+  // Version 3: per-item reorder level (stock_movements is a new table, created by APP_DDL).
+  if (!hasColumn('items', 'reorder_level')) {
+    db.exec('ALTER TABLE items ADD COLUMN reorder_level INTEGER NOT NULL DEFAULT 5 CHECK (reorder_level >= 0)');
+  }
+  // Version 4: purchase_orders is a new table, created by APP_DDL.
   const row = db.prepare("SELECT value FROM node_meta WHERE key = 'schema_version'").get();
   const current = row ? Number(row.value) : 0;
   if (current > SCHEMA_VERSION) {

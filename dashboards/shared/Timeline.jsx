@@ -1,10 +1,11 @@
 import {
   CircleCheck, CircleX, Cpu, FileText, GitFork, Hand, ListTodo, MessageSquare, MessageSquarePlus,
-  Network, Play, RefreshCw, Send, ShieldAlert, ShieldCheck, UserCheck, Wrench, Zap,
+  MessagesSquare, Network, Play, RefreshCw, Send, ShieldAlert, ShieldCheck, UserCheck, Wrench, Zap,
 } from 'lucide-react';
 import { formatDuration, formatTime } from './format.js';
 import { href } from './router.js';
 import { ROLE_LABELS } from './ui.jsx';
+import { useMesh } from './store.jsx';
 
 export const EVENT_META = {
   TASK_SUBMITTED: { icon: MessageSquarePlus, kind: 'submit', group: 'workflow', label: 'Request' },
@@ -15,6 +16,7 @@ export const EVENT_META = {
   AGENT_PROPOSAL: { icon: FileText, kind: 'proposal', group: 'agents', label: 'Proposal' },
   AGENT_VERIFICATION: { icon: ShieldCheck, kind: 'verification', group: 'agents', label: 'Verification' },
   AGENT_CHAT_MESSAGE: { icon: MessageSquare, kind: 'chat', group: 'agents', label: 'Agent note' },
+  AGENT_DIALOGUE: { icon: MessagesSquare, kind: 'dialogue', group: 'agents', label: 'Agent dialogue' },
   APPROVAL_REQUESTED: { icon: Hand, kind: 'decision', group: 'workflow', label: 'Approval needed' },
   DECISION: { icon: UserCheck, kind: 'decision', group: 'workflow', label: 'Decision' },
   EXECUTION_HANDOFF: { icon: Send, kind: 'execution', group: 'workflow', label: 'Handoff' },
@@ -39,15 +41,28 @@ export const EVENT_GROUPS = [
  * Readable activity timeline. Newest first unless `ascending`. Links to the task when the event
  * belongs to one and `linkTasks` is set.
  */
-export function Timeline({ events, ascending = false, linkTasks = true, highlightSince = null, taskPrompts = {} }) {
+export function Timeline({ events, ascending = false, linkTasks = true, highlightSince = null, taskPrompts = {}, dayHeadings = false }) {
+  const { tasks } = useMesh();
   const list = ascending ? [...events].reverse() : events;
+  const promptOf = (id) => {
+    const text = taskPrompts[id] ?? tasks[id]?.prompt;
+    return text && text.length > 60 ? `${text.slice(0, 59)}…` : text;
+  };
+  let lastDay = null;
   return (
     <ol className="timeline">
-      {list.map((event) => {
+      {list.flatMap((event) => {
         const meta = EVENT_META[event.type] ?? { icon: MessageSquare, kind: 'chat', label: event.type };
         const Icon = meta.icon;
         const isNew = highlightSince && event.ts > highlightSince;
-        return (
+        const day = dayHeadings ? dayKey(event.ts) : null;
+        const heading = dayHeadings && day !== lastDay ? (
+          <li key={`day-${day}`} className="event-day">
+            <h3>{dayName(event.ts)}</h3>
+          </li>
+        ) : null;
+        lastDay = day;
+        return [heading, (
           <li key={event.id} className={`event${isNew ? ' event-new' : ''}`} data-kind={meta.kind} data-level={event.level}>
             <time dateTime={event.ts}>{formatTime(event.ts)}</time>
             <span className="icon" aria-hidden="true">
@@ -60,18 +75,31 @@ export function Timeline({ events, ascending = false, linkTasks = true, highligh
                 </span>
                 {linkTasks && event.task_id && (
                   <a href={href(`/tasks/${event.task_id}`)} className="truncate" style={{ maxWidth: '22rem' }}>
-                    {taskPrompts[event.task_id] ? `“${taskPrompts[event.task_id]}”` : `Task ${event.task_id.slice(0, 8)}`}
+                    {promptOf(event.task_id) ? `“${promptOf(event.task_id)}”` : `Task ${event.task_id.slice(0, 8)}`}
                   </a>
                 )}
               </span>
-              <span className="msg">{event.message}</span>
+              <span className="event-text">{event.message}</span>
               <EventExtra event={event} />
             </div>
           </li>
-        );
+        )];
       })}
     </ol>
   );
+}
+
+const dayKey = (iso) => new Date(iso).toDateString();
+
+/** "Today", "Yesterday", or the weekday and date. */
+function dayName(iso) {
+  const d = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
 function EventExtra({ event }) {
@@ -92,6 +120,14 @@ function EventExtra({ event }) {
           </details>
         )}
       </>
+    );
+  }
+  if (event.type === 'AGENT_DIALOGUE' && d.conversation_id) {
+    return (
+      <span className="extra">
+        {d.content ? `“${d.content.length > 180 ? `${d.content.slice(0, 180)}…` : d.content}” · ` : ''}
+        <a href={href('/agents', { c: d.conversation_id })}>Open conversation</a>
+      </span>
     );
   }
   if (event.type === 'AGENT_VERIFICATION' && d.elapsedMs !== undefined) {

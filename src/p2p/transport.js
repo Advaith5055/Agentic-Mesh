@@ -14,6 +14,8 @@ export const Topics = Object.freeze({
   TRANSACTIONS: 'mesh:transactions',
   SYNC: 'mesh:sync',
   CONTROL: 'mesh:control',
+  // Extension: agent-to-agent dialogue (conversations, messages, thinking state).
+  AGENTS: 'mesh:agents',
 });
 
 export const ALL_TOPICS = Object.values(Topics);

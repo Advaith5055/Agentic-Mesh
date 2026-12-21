@@ -1,0 +1,74 @@
+section,metric,value,unit,n,detail
+causal delivery,envelopes applied out of those sent,2001,count,2001,all applied
+causal delivery,conflicts or foreign-key failures,0,count,,
+causal delivery,largest hold-back queue,1958,envelopes,,
+causal delivery,left in the queue at the end,0,envelopes,,
+causal delivery,apply rate with random order,1312.69,writes/s,2001,
+causal delivery,rows changed by delivering everything twice,0,count,,
+replication (in-memory network),"replication delay, steady writes: median",1,ms,200,timestamps have 1 ms resolution
+replication (in-memory network),"replication delay, steady writes: p95",2,ms,200,
+replication (in-memory network),"replication delay, steady writes: max",4,ms,200,
+replication (in-memory network),burst: sender commits,1048.45,writes/s,1000,
+replication (in-memory network),"burst: applied on the peer, end to end",1048.36,writes/s,1000,953.87 ms in all
+replication (in-memory network),"catch-up after a partition, 10 writes behind",9.15,ms,10,
+replication (in-memory network),"catch-up after a partition, 100 writes behind",50.64,ms,100,
+replication (in-memory network),"catch-up after a partition, 1000 writes behind",378.23,ms,1000,
+replication (in-memory network),conflicts on the peer after all of the above,0,count,,both nodes hold the same number of items
+commit (disk database),"validate + commit + publish, one write: median",0.75,ms,1000,
+commit (disk database),"validate + commit + publish, one write: p95",1.01,ms,1000,
+commit (disk database),"writes per second, one at a time",1208.78,writes/s,1000,
+commit (disk database),one batch of 50 writes (one transaction),21.93,ms,50,
+replication (libp2p over TCP on this machine),"replication delay, steady writes: median",2,ms,200,timestamps have 1 ms resolution
+replication (libp2p over TCP on this machine),"replication delay, steady writes: p95",3,ms,200,
+replication (libp2p over TCP on this machine),"replication delay, steady writes: max",16,ms,200,
+replication (libp2p over TCP on this machine),burst: sender commits,826.58,writes/s,1000,
+replication (libp2p over TCP on this machine),"burst: applied on the peer, end to end",826.54,writes/s,1000,1209.86 ms in all
+replication (libp2p over TCP on this machine),"catch-up after a partition, 10 writes behind",11.64,ms,10,
+replication (libp2p over TCP on this machine),"catch-up after a partition, 100 writes behind",54.9,ms,100,
+replication (libp2p over TCP on this machine),"catch-up after a partition, 1000 writes behind",756.16,ms,1000,
+replication (libp2p over TCP on this machine),conflicts on the peer after all of the above,0,count,,both nodes hold the same number of items
+planning (templates),plan from a template: median,1.11,ms,4,4 of 4 do what was asked
+planning (qwen2.5-coder:1.5b),"first call, includes loading the model",13965.29,ms,,
+planning (qwen2.5-coder:1.5b),requests that got a valid plan,11,count,12,
+planning (qwen2.5-coder:1.5b),plans that do exactly what was asked,11,count,12,checked by a fixed rule per request
+planning (qwen2.5-coder:1.5b),planning time: median,2719.01,ms,12,
+planning (qwen2.5-coder:1.5b),planning time: p95,6267.84,ms,12,
+planning (qwen2.5-coder:1.5b),requests that needed a correction round,1,count,12,
+planning (qwen2.5-coder:1.5b),requests the clean-up rules adjusted,2,count,12,
+planning (qwen3.5:4b),"first call, includes loading the model",69361.43,ms,,
+planning (qwen3.5:4b),requests that got a valid plan,11,count,12,
+planning (qwen3.5:4b),plans that do exactly what was asked,11,count,12,checked by a fixed rule per request
+planning (qwen3.5:4b),planning time: median,35279.23,ms,12,
+planning (qwen3.5:4b),planning time: p95,69357.06,ms,12,
+planning (qwen3.5:4b),requests that needed a correction round,0,count,12,
+planning (qwen3.5:4b),requests the clean-up rules adjusted,0,count,12,
+
+model,request,ms,valid_plan,as_asked,correction_rounds,cleanup_notes,error
+template,We sold 3 Butter Croissant,2.6,true,true,0,0,
+template,Restock 24 Oat Drink 1L,1.11,true,true,0,0,
+template,Set the reorder level of Rolled Oats 1kg to 8,0.78,true,true,0,0,
+template,Set the price of Flapjack to 2.40,0.41,true,true,0,0,
+qwen2.5-coder:1.5b,We sold 3 Butter Croissant,2452.72,true,true,0,0,
+qwen2.5-coder:1.5b,Restock 24 Oat Drink 1L,2600.94,true,true,0,1,
+qwen2.5-coder:1.5b,Set the reorder level of Rolled Oats 1kg to 8,6267.84,false,false,1,0,"The model's plan did not pass validation: No items row matches {""sku"":""ROL-605""}"
+qwen2.5-coder:1.5b,Set the price of Flapjack to 2.40,2575.88,true,true,0,0,
+qwen2.5-coder:1.5b,"Add a Frozen category with Vanilla Ice Cream (SKU FRZ-01) at 4.50, 20 in stock",4365.33,true,true,0,0,
+qwen2.5-coder:1.5b,Make all Bakery items 10% more expensive,2470.9,true,true,0,0,
+qwen2.5-coder:1.5b,We sold 4 Sourdough Loaf and 12 Butter Croissant today,5272.22,true,true,0,1,
+qwen2.5-coder:1.5b,24 Orange Juice 1L arrived and 3 Hass Avocado went bad,5422.36,true,true,0,0,
+qwen2.5-coder:1.5b,Rename Flapjack to Oat Flapjack,2719.01,true,true,0,0,
+qwen2.5-coder:1.5b,Delete the item Smooth Peanut Butter,1900.85,true,true,0,0,
+qwen2.5-coder:1.5b,Add supplier Northfield Dairy with email orders@northfield.example and link it to Whole Milk 1L,4571.24,true,true,0,0,
+qwen2.5-coder:1.5b,How many items are in each category?,2678.91,true,true,0,0,
+qwen3.5:4b,We sold 3 Butter Croissant,30773.92,true,true,0,0,
+qwen3.5:4b,Restock 24 Oat Drink 1L,45600.59,true,true,0,0,
+qwen3.5:4b,Set the reorder level of Rolled Oats 1kg to 8,34164.39,true,true,0,0,
+qwen3.5:4b,Set the price of Flapjack to 2.40,30262.06,true,true,0,0,
+qwen3.5:4b,"Add a Frozen category with Vanilla Ice Cream (SKU FRZ-01) at 4.50, 20 in stock",45054.63,true,true,0,0,
+qwen3.5:4b,Make all Bakery items 10% more expensive,28850.56,true,true,0,0,
+qwen3.5:4b,We sold 4 Sourdough Loaf and 12 Butter Croissant today,41621.24,true,true,0,0,
+qwen3.5:4b,24 Orange Juice 1L arrived and 3 Hass Avocado went bad,46720.08,true,true,0,0,
+qwen3.5:4b,Rename Flapjack to Oat Flapjack,31198.03,true,true,0,0,
+qwen3.5:4b,Delete the item Smooth Peanut Butter,31065.76,true,true,0,0,
+qwen3.5:4b,Add supplier Northfield Dairy with email orders@northfield.example and link it to Whole Milk 1L,35279.23,true,true,0,0,
+qwen3.5:4b,How many items are in each category?,69357.06,false,false,0,0,The model's answer was cut off at 512 tokens (it may have been repeating itself). Try a shorter or simpler request.

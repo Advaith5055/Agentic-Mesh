@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, CircleCheck, Hand, Search, Send } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Search, Send } from 'lucide-react';
 import { useMesh, useLoader } from '../store.jsx';
 import { href, navigate, useQueryParam } from '../router.js';
 import { formatDateTime, formatDuration, durationBetween, formatNumber, shortId } from '../format.js';
 import { ConfirmDialog, Empty, Loading, Notice, Panel, RelativeTime, RiskLabel, StatusLabel, STATUS_LABELS, useToast } from '../ui.jsx';
 import { Timeline } from '../Timeline.jsx';
+import { AgentReviewPanel } from './agents.jsx';
 
 const CAN_PLAN = ['planner', 'peer', 'router'];
 const CAN_APPROVE = ['planner', 'peer'];
@@ -19,7 +20,7 @@ export const EXAMPLE_PROMPTS = [
 
 // ---------------------------------------------------------------- composer
 
-export function TaskComposer({ compact = false }) {
+export function TaskComposer({ compact = false, examples = EXAMPLE_PROMPTS }) {
   const { api, status, tasks, upsertTask } = useMesh();
   const toast = useToast();
   const [prompt, setPrompt] = useState('');
@@ -105,7 +106,7 @@ export function TaskComposer({ compact = false }) {
           <div className="stack" style={{ gap: '.5rem' }}>
             <span className="muted small">Try one of these:</span>
             <div className="examples">
-              {EXAMPLE_PROMPTS.map((p) => (
+              {examples.map((p) => (
                 <button key={p} type="button" className="example" onClick={() => { setPrompt(p); inputRef.current?.focus(); }}>
                   {p}
                 </button>
@@ -245,7 +246,10 @@ const HIDDEN_COLUMNS = new Set(['id', 'created_at', 'category_id', 'item_id', 's
 
 export function PlanSteps({ task }) {
   if (!task.steps.length) {
-    return task.status === 'QUEUED' ? <Loading label="The planner is working out the steps…" /> : <Empty title="No data changes">{task.result?.summary ?? task.plan_summary ?? 'This request did not need any changes.'}</Empty>;
+    if (task.status === 'QUEUED') return <Loading label="The planner is working out the steps…" />;
+    if (task.status === 'FAILED') return <Empty title="No plan">Planning stopped before a plan was ready, so nothing was changed. The reason is under Status.</Empty>;
+    if (task.status === 'CANCELLED') return <Empty title="No plan">The task was cancelled before a plan was ready. Nothing was changed.</Empty>;
+    return <Empty title="No data changes">{task.result?.summary ?? task.plan_summary ?? 'This request did not need any changes.'}</Empty>;
   }
   return (
     <ol className="steps">
@@ -367,25 +371,69 @@ export function DecisionControls({ task, onDone }) {
   );
 }
 
+/** A question: completed without data changes. */
+const isAnswered = (task) => task.status === 'COMPLETED' && Boolean(task.result?.readOnly) && !task.steps.length;
+
+/** What the agent on another node found when it answered the same question from its replica. */
+function AnswerCheck({ check }) {
+  if (!check) return null;
+  const who = `${check.checker_agent ?? 'The agent'} on ${check.checker ?? 'another node'}`;
+  const conversation = check.conversation_id ? <> <a href={href(`/agents?c=${check.conversation_id}`)}>See the exchange</a>.</> : null;
+  if (check.outcome === 'skipped') return <p className="muted small">No other node was online, so the answer was not cross-checked.</p>;
+  if (check.outcome === 'agreed') {
+    return (
+      <Notice tone="ok">
+        <strong>{check.same_answer ? `${who} got the same answer from its own copy of the data.` : `${who} confirmed it holds the same data this answer was read from.`}</strong>
+        <span>
+          Both replicas have the fingerprint <code>{check.fingerprint?.hash}</code> ({formatNumber(check.fingerprint?.rows ?? 0)} rows).{conversation}
+        </span>
+      </Notice>
+    );
+  }
+  if (check.outcome === 'disagreed') {
+    return (
+      <Notice tone="warn">
+        <strong>{check.their_answer ? `${who} got a different answer from its copy: ${check.their_answer}` : `${who} holds different data, so the answer may not hold there.`}</strong>
+        <span>{check.reason}{conversation}</span>
+      </Notice>
+    );
+  }
+  return <Notice tone="info">{`The cross-check did not finish: ${check.reason ?? check.outcome}.`}{conversation}</Notice>;
+}
+
 // ---------------------------------------------------------------- inspector
 
 export function TaskInspector({ task, children }) {
-  const steps = [
-    ['Created', task.created_at],
-    ['Planned', task.planned_at],
-    [task.status === 'REJECTED' ? 'Rejected' : task.status === 'CANCELLED' ? 'Cancelled' : 'Approved', task.decided_at],
-    ['Execution started', task.started_at],
-    [task.status === 'FAILED' ? 'Failed' : 'Finished', task.completed_at],
-  ];
+  const answered = isAnswered(task);
+  const check = task.result?.check;
+  // [label, time, text shown instead of a time, bad]
+  const steps = answered
+    ? [
+        ['Created', task.created_at],
+        ['Answered', task.planned_at],
+        ...(check
+          ? [[check.outcome === 'skipped' ? 'Cross-check' : `Checked on ${check.checker ?? 'another node'}`, check.outcome === 'skipped' ? null : check.at, check.outcome === 'skipped' ? 'No other node online' : null, ['disagreed', 'no-reply', 'error'].includes(check.outcome)]]
+          : []),
+        ['Approval', null, 'Not needed'],
+        ['Execution', null, 'Not needed'],
+        ['Finished', task.completed_at],
+      ]
+    : [
+        ['Created', task.created_at],
+        ['Planned', task.planned_at],
+        [task.status === 'REJECTED' ? 'Rejected' : task.status === 'CANCELLED' ? 'Cancelled' : 'Approved', task.decided_at],
+        ['Execution started', task.started_at],
+        [task.status === 'FAILED' ? 'Failed' : 'Finished', task.completed_at],
+      ];
   return (
     <aside className="inspector" aria-label="Task details">
       <Panel title="Status">
         <div className="stack" style={{ gap: '.875rem' }}>
           <div className="row">
             <StatusLabel status={task.status} />
-            <RiskLabel level={task.risk_level} />
+            {!answered && <RiskLabel level={task.risk_level} />}
           </div>
-          {task.risk_reasons?.length > 0 && (
+          {!answered && task.risk_reasons?.length > 0 && (
             <ul className="small secondary" style={{ margin: 0, paddingLeft: '1.1rem' }}>
               {task.risk_reasons.map((r) => <li key={r}>{r}</li>)}
             </ul>
@@ -394,12 +442,13 @@ export function TaskInspector({ task, children }) {
           {children}
         </div>
       </Panel>
+      <AgentReviewPanel task={task} />
       <Panel title="Lifecycle">
         <ol className="lifecycle">
-          {steps.map(([label, ts]) => (
-            <li key={label} data-done={Boolean(ts)} data-bad={Boolean(ts) && ['Failed', 'Rejected', 'Cancelled'].includes(label)}>
+          {steps.map(([label, ts, text, bad]) => (
+            <li key={label} data-done={Boolean(ts)} data-bad={Boolean(ts) && (bad || ['Failed', 'Rejected', 'Cancelled'].includes(label))}>
               <span>{label}</span>
-              <time dateTime={ts ?? undefined}>{ts ? formatDateTime(ts) : '—'}</time>
+              {ts ? <time dateTime={ts}>{formatDateTime(ts)}</time> : <span className="lifecycle-note">{text ?? '—'}</span>}
             </li>
           ))}
         </ol>
@@ -438,6 +487,7 @@ export function TaskDetailView({ id, backHref = '#/workflow', backLabel = 'Back 
 
   if (!task && loading) return <Loading />;
   if (!task) return <Notice tone="bad">{error?.status === 404 ? 'This task does not exist on this node.' : error?.message ?? 'Task not found.'}</Notice>;
+  const answered = isAnswered(task);
 
   return (
     <>
@@ -448,15 +498,28 @@ export function TaskDetailView({ id, backHref = '#/workflow', backLabel = 'Back 
         <div className="stack">
           <Panel title="Request">
             <p className="request">{task.prompt}</p>
-            {task.plan_summary && (
+            {task.plan_summary && !answered && (
               <p className="secondary" style={{ marginTop: '.75rem' }}>
-                <span className="muted">Model’s summary: </span>{task.plan_summary}
+                <span className="muted">{task.plan_source === 'template' ? 'Summary: ' : 'Model’s summary: '}</span>{task.plan_summary}
               </p>
             )}
           </Panel>
-          <Panel title="Plan" hint={task.steps.length ? 'Descriptions are generated from the validated steps, not by the model.' : undefined} flush>
-            <PlanSteps task={task} />
-          </Panel>
+          {answered ? (
+            <Panel
+              title="Answer"
+              hint={task.plan_source === 'template' ? 'Worked out from this node’s data, without the model' : 'Written by the model from a summary of the data; check figures in the Data view'}
+            >
+              <div className="stack" style={{ gap: '.875rem' }}>
+                <p className="answer">{task.result?.summary ?? task.plan_summary}</p>
+                <AnswerCheck check={task.result?.check} />
+                <p className="muted small">A question changes no data, so there is nothing to approve, execute or replicate.</p>
+              </div>
+            </Panel>
+          ) : (
+            <Panel title="Plan" hint={task.steps.length ? 'Descriptions are generated from the validated steps, not by the model.' : undefined} flush>
+              <PlanSteps task={task} />
+            </Panel>
+          )}
           <Panel title="Agent activity" hint="Oldest first" flush>
             {events.length ? <Timeline events={events} ascending linkTasks={false} /> : <Empty title="No activity recorded yet" />}
           </Panel>
@@ -518,48 +581,37 @@ export function ApprovalsView() {
   if (!loaded) return <Loading />;
 
   return (
-    <div className="grid grid-main" style={{ gridTemplateColumns: 'minmax(16rem, 22rem) minmax(0, 1fr)' }}>
-      <div className="stack">
-        <Panel title="Waiting for a decision" hint={`${queue.length} in queue, oldest first`} flush>
-          {queue.length === 0 ? (
-            <Empty title="Nothing to approve" icon={CircleCheck}>New plans that change data appear here.</Empty>
-          ) : (
-            <ul className="list">
-              {queue.map((t) => (
-                <li key={t.id}>
-                  <a className="list-link" href={href('/approvals', { task: t.id })} aria-current={current?.id === t.id ? 'true' : undefined} style={current?.id === t.id ? { background: 'var(--accent-soft)' } : undefined}>
-                    <span className="clamp-2" style={{ fontWeight: 520 }}>{t.prompt}</span>
-                    <span className="meta"><RiskLabel level={t.risk_level} /><span>{t.steps.length} steps</span><RelativeTime iso={t.planned_at ?? t.created_at} /></span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-        {recent.length > 0 && (
-          <Panel title="Recent decisions" flush>
-            <ul className="list">
-              {recent.map((t) => (
-                <li key={t.id}>
-                  <a className="list-link" href={href(`/tasks/${t.id}`)}>
-                    <span className="truncate">{t.prompt}</span>
-                    <span className="meta"><StatusLabel status={t.status} /><span>{t.decided_by}</span><RelativeTime iso={t.decided_at} /></span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </Panel>
+    <div className="stack">
+      <section className="queue" aria-labelledby="queue-title">
+        <div className="queue-head">
+          <h2 id="queue-title">Waiting for a decision</h2>
+          <span className="hint">{queue.length ? `${queue.length} in queue, oldest first` : 'Queue is empty'}</span>
+        </div>
+        {queue.length > 0 && (
+          <ul className="queue-list">
+            {queue.map((t) => (
+              <li key={t.id}>
+                <a className="queue-item" href={href('/approvals', { task: t.id })} aria-current={current?.id === t.id ? 'true' : undefined}>
+                  <span className="clamp-2">{t.prompt}</span>
+                  <span className="meta"><RiskLabel level={t.risk_level} /><span>{t.steps.length} {t.steps.length === 1 ? 'step' : 'steps'}</span><RelativeTime iso={t.planned_at ?? t.created_at} /></span>
+                </a>
+              </li>
+            ))}
+          </ul>
         )}
-      </div>
+      </section>
+
       {current ? (
         <div className="proof">
           <div className="stack">
-            <Panel title="Request">
-              <p className="request">{current.prompt}</p>
-              <p className="muted small" style={{ marginTop: '.5rem' }}>
-                Planned by <span translate="no">{current.origin_node}</span> using {current.plan_source === 'template' ? 'the template cache' : 'the local model'} · <RelativeTime iso={current.planned_at} />
-              </p>
-            </Panel>
+            <section className="panel decision-request" aria-labelledby="request-title">
+              <div className="panel-body">
+                <h2 id="request-title" className="request-title">{current.prompt}</h2>
+                <p className="muted small" style={{ marginTop: '.5rem' }}>
+                  Planned by <span translate="no">{current.origin_node}</span> using {current.plan_source === 'template' ? 'the template cache' : 'the local model'} · <RelativeTime iso={current.planned_at} />
+                </p>
+              </div>
+            </section>
             <Panel title="Proposed changes" hint="Each step was validated against the current data and rolled back. Nothing is written until you approve." flush>
               <PlanSteps task={current} />
             </Panel>
@@ -571,7 +623,22 @@ export function ApprovalsView() {
         </div>
       ) : (
         <Panel>
-          <Empty title="You’re all caught up" icon={Hand}>{status?.role === 'executor' ? 'Executors do not approve plans.' : 'Send a request from the overview to see the approval flow.'}</Empty>
+          <Empty title="You’re all caught up" icon={CircleCheck}>{status?.role === 'executor' ? 'Executors do not approve plans.' : 'New plans that change data appear here after the agents have reviewed them.'}</Empty>
+        </Panel>
+      )}
+
+      {recent.length > 0 && (
+        <Panel title="Recent decisions" flush>
+          <ul className="list">
+            {recent.map((t) => (
+              <li key={t.id}>
+                <a className="list-link" href={href(`/tasks/${t.id}`)}>
+                  <span className="truncate">{t.prompt}</span>
+                  <span className="meta"><StatusLabel status={t.status} /><span>{t.decided_by}</span><RelativeTime iso={t.decided_at} /></span>
+                </a>
+              </li>
+            ))}
+          </ul>
         </Panel>
       )}
     </div>

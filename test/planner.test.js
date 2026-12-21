@@ -23,7 +23,14 @@ test('template cache answers routine requests without calling the model', async 
 
   const pct = await node.planner.plan('Increase the price of green tea by 10%');
   assert.equal(pct.steps[0].op.data.price, 4.95);
-  assert.equal((await node.planner.plan('restock 5 units of TEA-01')).steps[0].op.data.stock, 15);
+  const restock = await node.planner.plan('restock 5 units of TEA-01');
+  assert.deepEqual(restock.steps.map((st) => [st.op.table, st.op.data.reason ?? st.op.data.stock]), [['stock_movements', 'delivery'], ['items', 15]]);
+  const sale = await node.planner.plan('sold 3 green tea');
+  assert.equal(sale.source, 'template');
+  assert.equal(sale.steps[0].op.data.change, -3);
+  assert.equal(sale.steps[1].op.data.stock, 7);
+  assert.equal((await node.planner.plan('2 TEA-01 were wasted')).steps[0].op.data.reason, 'waste');
+  assert.equal((await node.planner.plan('Set the reorder level of TEA-01 to 12')).steps[0].op.data.reorder_level, 12);
   assert.equal((await node.planner.plan('add a new category called Snacks')).steps[0].op.table, 'categories');
 });
 
@@ -116,8 +123,8 @@ test('model output is cleaned deterministically: no-op updates, repeats and out-
   seed(node);
   commitIntent({ db: node.db, replicator: node.replicator }, [{ op: 'INSERT', table: 'suppliers', data: { name: 'Acme Foods' } }]);
   const plan = await node.planner.plan('Add a Bakery category with a loaf BRD-01 at 3.75 and make beverages 10% dearer');
-  assert.deepEqual(plan.steps.map((s) => `${s.op.op} ${s.op.table}`), ['INSERT categories', 'INSERT items', 'UPDATE items']);
-  assert.equal(plan.steps[2].op.data.price, 4.95, 'price raised once, not twice');
+  assert.deepEqual(plan.steps.map((s) => `${s.op.op} ${s.op.table}`), ['INSERT categories', 'INSERT items', 'INSERT stock_movements', 'UPDATE items']);
+  assert.equal(plan.steps[3].op.data.price, 4.95, 'price raised once, not twice');
   const notes = node.activity.list().filter((e) => e.type === 'AGENT_CHAT_MESSAGE').map((e) => e.message).join(' | ');
   assert.match(notes, /changed nothing/);
   assert.match(notes, /repeated/);
@@ -185,7 +192,8 @@ test('an item looked up by the wrong field is matched only when that is unambigu
   // A value that is a real item name is never re-pointed at a SKU.
   const other = makeNode({ modelReplies: [{ summary: 'x', operations: [{ op: 'UPDATE', table: 'items', where: { name: 'Green Tea' }, data: { stock: 3 } }] }] });
   seed(other);
-  assert.equal((await other.planner.plan('Set green tea stock to 3')).steps.length, 1);
+  const stockPlan = await other.planner.plan('Set green tea stock to 3');
+  assert.deepEqual(stockPlan.steps.map((st) => `${st.op.op} ${st.op.table}`), ['UPDATE items', 'INSERT stock_movements'], 'the edit plus its correction movement');
   assert.ok(!other.activity.list().some((e) => /only exists as/.test(e.message)));
 });
 
@@ -208,4 +216,14 @@ test('a repair that only re-sends the fixed step keeps the steps that already pa
   assert.equal(node.client.calls.length, 2);
   assert.deepEqual(plan.steps.map((s) => Object.keys(s.op.data).filter((k) => k !== 'updated_at')[0]), ['price', 'name']);
   assert.ok(node.activity.list().some((e) => /kept the 1 other step/.test(e.message)));
+});
+
+test('risk reasons describe the plan: inserts, a single update, deletes', async () => {
+  const { assessRisk } = await import('../src/agents/risk.js');
+  const insert = { op: { op: 'INSERT', table: 'categories', data: { name: 'Tea' } } };
+  const update = { op: { op: 'UPDATE', table: 'items', key: { id: 'x' }, data: { stock: 40 } }, before: { stock: 3 } };
+  const remove = { op: { op: 'DELETE', table: 'items', key: { id: 'y' } } };
+  assert.deepEqual(assessRisk([insert]), { level: 'low', reasons: ['Only adds new rows'] });
+  assert.deepEqual(assessRisk([update]), { level: 'low', reasons: ['Changes one existing row; nothing is deleted'] });
+  assert.equal(assessRisk([remove]).level, 'high');
 });

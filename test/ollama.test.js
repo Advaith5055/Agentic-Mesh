@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OllamaClient, extractJson } from '../src/agents/ollama.js';
+import { normalizeOllamaHost } from '../src/config.js';
 
 const ok = (content, extra = {}) =>
   new Response(JSON.stringify({ message: { content }, prompt_eval_count: 50, eval_count: 10, ...extra }), { status: 200 });
@@ -66,4 +67,14 @@ test('listModels never throws when Ollama is down', async () => {
   const r = await c.listModels();
   assert.equal(r.available, false);
   assert.match(r.error, /not running/);
+});
+
+test('normalizeOllamaHost handles Windows bind-all and schemeless hosts', () => {
+  assert.equal(normalizeOllamaHost(''), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaHost('0.0.0.0'), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaHost('0.0.0.0:11435'), 'http://127.0.0.1:11435');
+  assert.equal(normalizeOllamaHost('http://0.0.0.0:11434/'), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaHost(':11434'), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaHost('192.168.1.20'), 'http://192.168.1.20:11434');
+  assert.equal(normalizeOllamaHost('http://127.0.0.1:9'), 'http://127.0.0.1:9');
 });

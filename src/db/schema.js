@@ -6,7 +6,13 @@
  * before replication, so every replica stores the same literal value.
  */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 4;
+
+/** Reasons a stock movement may carry. Sales and waste take stock out; deliveries and returns put it back. */
+export const MOVEMENT_REASONS = ['sale', 'delivery', 'correction', 'waste', 'return'];
+
+/** A purchase order is placed (ordered), then either arrives (received) or is called off (cancelled). */
+export const ORDER_STATUSES = ['ordered', 'received', 'cancelled'];
 
 export const APP_DDL = `
 CREATE TABLE IF NOT EXISTS categories (
@@ -23,6 +29,7 @@ CREATE TABLE IF NOT EXISTS items (
   sku         TEXT NOT NULL UNIQUE,
   price       REAL NOT NULL CHECK (price > 0),
   stock       INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+  reorder_level INTEGER NOT NULL DEFAULT 5 CHECK (reorder_level >= 0),
   created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_items_category ON items(category_id);
@@ -40,6 +47,41 @@ CREATE TABLE IF NOT EXISTS item_suppliers (
   PRIMARY KEY (item_id, supplier_id)
 );
 CREATE INDEX IF NOT EXISTS idx_item_suppliers_supplier ON item_suppliers(supplier_id);
+
+-- Version 3: every stock change is recorded with a reason. Rows are only ever inserted; the
+-- resolver pairs each movement with the matching items.stock update, and stock_after is the
+-- stock the origin node computed, so every replica stores the same history.
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id          TEXT PRIMARY KEY,
+  item_id     TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  change      INTEGER NOT NULL CHECK (change <> 0),
+  reason      TEXT NOT NULL CHECK (reason IN ('sale', 'delivery', 'correction', 'waste', 'return')),
+  stock_after INTEGER NOT NULL CHECK (stock_after >= 0),
+  note        TEXT,
+  occurred_at TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  CHECK (reason = 'correction' OR (reason IN ('sale', 'waste') AND change < 0) OR (reason IN ('delivery', 'return') AND change > 0))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements(item_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_time ON stock_movements(occurred_at);
+
+-- Version 4: purchase orders. An order is placed for one item, then received or cancelled.
+-- Receiving it is resolved into this row's update plus a delivery movement, so stock only ever
+-- changes through the movement ledger. Orders are kept as a record: a supplier with orders
+-- cannot be deleted, and deleting an item removes its orders with it.
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id          TEXT PRIMARY KEY,
+  item_id     TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  supplier_id TEXT REFERENCES suppliers(id) ON DELETE RESTRICT,
+  quantity    INTEGER NOT NULL CHECK (quantity > 0),
+  status      TEXT NOT NULL DEFAULT 'ordered' CHECK (status IN ('ordered', 'received', 'cancelled')),
+  note        TEXT,
+  ordered_at  TEXT NOT NULL,
+  closed_at   TEXT,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_item ON purchase_orders(item_id, status);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_supplier ON purchase_orders(supplier_id);
 `;
 
 export const SYSTEM_DDL = `
@@ -65,6 +107,8 @@ CREATE TABLE IF NOT EXISTS mesh_log (
   origin_seq   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mesh_log_peer ON mesh_log(peer_id, origin_seq);
+-- Row history: every ledger entry for one row, found by the row id in its key or data.
+CREATE INDEX IF NOT EXISTS idx_mesh_log_row ON mesh_log(table_name, (COALESCE(json_extract(row_data, '$.key.id'), json_extract(row_data, '$.data.id'))));
 CREATE TRIGGER IF NOT EXISTS mesh_log_no_update BEFORE UPDATE ON mesh_log
   BEGIN SELECT RAISE(ABORT, 'mesh_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS mesh_log_no_delete BEFORE DELETE ON mesh_log
@@ -73,6 +117,17 @@ CREATE TRIGGER IF NOT EXISTS mesh_log_no_delete BEFORE DELETE ON mesh_log
 CREATE TABLE IF NOT EXISTS vector_clock (
   node_id TEXT PRIMARY KEY,
   counter INTEGER NOT NULL
+);
+
+-- The latest repair (conflict resolution) applied to each row. Two resolutions of the same row
+-- made at the same time on different nodes end the same way everywhere: the later one wins.
+CREATE TABLE IF NOT EXISTS mesh_repairs (
+  table_name TEXT NOT NULL,
+  row_id     TEXT NOT NULL,
+  ts         TEXT NOT NULL,
+  origin     TEXT NOT NULL,
+  tx_id      TEXT NOT NULL,
+  PRIMARY KEY (table_name, row_id)
 );
 
 CREATE TABLE IF NOT EXISTS mesh_conflicts (
@@ -107,6 +162,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   error             TEXT,
   result            TEXT,
   model_latency_ms  INTEGER,
+  agent_review      TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
   planned_at        TEXT,
@@ -187,6 +243,57 @@ CREATE TABLE IF NOT EXISTS model_calls (
   error             TEXT
 );
 
+-- Agent communication layer: every node stores every conversation it hears on mesh:agents.
+CREATE TABLE IF NOT EXISTS agent_conversations (
+  id          TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,            -- plan-review | discussion
+  topic       TEXT NOT NULL,
+  task_id     TEXT,
+  initiator   TEXT NOT NULL,            -- node id
+  responder   TEXT NOT NULL,            -- node id
+  status      TEXT NOT NULL,            -- open | agreed | disagreed | closed | no-reply | interrupted
+  turns       INTEGER NOT NULL DEFAULT 0,
+  max_turns   INTEGER NOT NULL,
+  outcome     TEXT,                     -- JSON: { summary, request, planVersion, reason }
+  revision    INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_conversations_task ON agent_conversations(task_id);
+
+CREATE TABLE IF NOT EXISTS agent_messages (
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  turn            INTEGER NOT NULL,
+  ts              TEXT NOT NULL,
+  from_node       TEXT NOT NULL,
+  from_agent      TEXT NOT NULL,
+  to_node         TEXT NOT NULL,
+  act             TEXT NOT NULL,
+  content         TEXT NOT NULL,
+  plan            TEXT,                 -- JSON: { version, steps: [{ description, op }], risk }
+  meta            TEXT                  -- JSON: think time, model or rules, tool calls, guardrail notes
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_conv ON agent_messages(conversation_id, turn);
+
+-- Long-term memory of this node's own agent (not replicated).
+CREATE TABLE IF NOT EXISTS agent_memory (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts              TEXT NOT NULL,
+  conversation_id TEXT,
+  note            TEXT NOT NULL
+);
+
+-- Operator accounts for sign-in. Local to this node and never replicated: password hashes do not
+-- travel through the mesh. Managed with scripts/operator.mjs.
+CREATE TABLE IF NOT EXISTS operators (
+  name       TEXT PRIMARY KEY COLLATE NOCASE,
+  role       TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+  salt       TEXT NOT NULL,
+  hash       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS replication_metrics (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   ts         TEXT NOT NULL,
@@ -228,9 +335,14 @@ export const TABLES = {
       sku: { type: 'text', required: true, unique: true, pattern: /^[A-Za-z0-9._-]{1,40}$/ },
       price: { type: 'number', required: true, exclusiveMin: 0, max: 1_000_000_000 },
       stock: { type: 'integer', min: 0, max: 1_000_000_000, default: 0 },
+      reorder_level: { type: 'integer', min: 0, max: 1_000_000_000, default: 5 },
       created_at: { type: 'timestamp', generated: true, readOnly: true },
     },
-    referencedBy: [{ table: 'item_suppliers', column: 'item_id', onDelete: 'CASCADE' }],
+    referencedBy: [
+      { table: 'item_suppliers', column: 'item_id', onDelete: 'CASCADE' },
+      { table: 'stock_movements', column: 'item_id', onDelete: 'CASCADE' },
+      { table: 'purchase_orders', column: 'item_id', onDelete: 'CASCADE' },
+    ],
   },
   suppliers: {
     label: 'Suppliers',
@@ -243,7 +355,10 @@ export const TABLES = {
       contact_email: { type: 'email', maxLength: 200 },
       created_at: { type: 'timestamp', generated: true, readOnly: true },
     },
-    referencedBy: [{ table: 'item_suppliers', column: 'supplier_id', onDelete: 'CASCADE' }],
+    referencedBy: [
+      { table: 'item_suppliers', column: 'supplier_id', onDelete: 'CASCADE' },
+      { table: 'purchase_orders', column: 'supplier_id', onDelete: 'RESTRICT' },
+    ],
   },
   item_suppliers: {
     label: 'Item suppliers',
@@ -256,12 +371,51 @@ export const TABLES = {
     },
     referencedBy: [],
   },
+  stock_movements: {
+    label: 'Stock movements',
+    primaryKey: ['id'],
+    // A ledger: movements are added, never edited. Deleting an item removes its movements.
+    operations: ['INSERT'],
+    lookupColumns: ['id', 'item_id', 'reason'],
+    columns: {
+      id: { type: 'uuid', generated: true },
+      item_id: { type: 'uuid', required: true, references: { table: 'items', column: 'id' } },
+      change: { type: 'integer', required: true, min: -1_000_000_000, max: 1_000_000_000, notZero: true },
+      reason: { type: 'text', required: true, enum: MOVEMENT_REASONS },
+      stock_after: { type: 'integer', required: true, min: 0, max: 1_000_000_000 },
+      note: { type: 'text', maxLength: 300 },
+      occurred_at: { type: 'timestamp', required: true },
+      created_at: { type: 'timestamp', generated: true, readOnly: true },
+    },
+    referencedBy: [],
+  },
+  purchase_orders: {
+    label: 'Purchase orders',
+    primaryKey: ['id'],
+    // Orders are placed, then received or cancelled. They are kept as a record, not deleted.
+    operations: ['INSERT', 'UPDATE'],
+    lookupColumns: ['id', 'item_id', 'supplier_id', 'status'],
+    columns: {
+      id: { type: 'uuid', generated: true },
+      item_id: { type: 'uuid', required: true, readOnly: true, references: { table: 'items', column: 'id' } },
+      supplier_id: { type: 'uuid', references: { table: 'suppliers', column: 'id' } },
+      quantity: { type: 'integer', required: true, min: 1, max: 1_000_000_000 },
+      status: { type: 'text', required: true, enum: ORDER_STATUSES },
+      note: { type: 'text', maxLength: 300 },
+      ordered_at: { type: 'timestamp', required: true },
+      closed_at: { type: 'timestamp' },
+      created_at: { type: 'timestamp', generated: true, readOnly: true },
+    },
+    referencedBy: [],
+  },
 };
 
 export const TABLE_NAMES = Object.keys(TABLES);
 
 /** Compact schema description handed to the planner model. Kept short for a 1.5B model. */
 export const PLANNER_SCHEMA_TEXT = `categories(name TEXT unique required, description TEXT)
-items(name TEXT required, sku TEXT unique required, price NUMBER >0 required, stock INTEGER >=0, category TEXT = category name)
+items(name TEXT required, sku TEXT unique required, price NUMBER >0 required, stock INTEGER >=0, reorder_level INTEGER >=0, category TEXT = category name)
 suppliers(name TEXT unique required, contact_email TEXT)
-item_suppliers(item_sku TEXT, supplier TEXT = supplier name)`;
+item_suppliers(item_sku TEXT, supplier TEXT = supplier name)
+stock_movements(item_sku TEXT, change INTEGER = units in (+) or out (-), reason sale|delivery|correction|waste|return, note TEXT)
+purchase_orders(item_sku TEXT, supplier TEXT = supplier name, quantity INTEGER >0, status ordered|received|cancelled)`;

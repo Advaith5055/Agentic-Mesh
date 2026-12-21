@@ -15,7 +15,11 @@
     "build": "vite build --config vite.planner.config.js && vite build --config vite.executor.config.js",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
     "check:ollama": "node scripts/check-ollama.mjs",
-    "demo": "node scripts/demo.mjs"
+    "demo": "node scripts/demo.mjs",
+    "seed": "node scripts/seed.mjs",
+    "bench": "node scripts/bench.mjs",
+    "archive": "node scripts/archive.mjs",
+    "operator": "node scripts/operator.mjs"
   },
   "dependencies": {
     "@chainsafe/libp2p-noise": "^17.0.0",

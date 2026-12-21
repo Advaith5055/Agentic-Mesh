@@ -1,0 +1,639 @@
+{
+  "meta": {
+    "at": "2026-12-19T12:19:29.349Z",
+    "quick": false,
+    "cpu": "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz",
+    "cores": 16,
+    "platform": "darwin x64",
+    "node": "v24.24.0",
+    "completed": true
+  },
+  "results": [
+    {
+      "section": "causal delivery",
+      "metric": "envelopes applied out of those sent",
+      "value": 2001,
+      "unit": "count",
+      "n": 2001,
+      "detail": "all applied"
+    },
+    {
+      "section": "causal delivery",
+      "metric": "conflicts or foreign-key failures",
+      "value": 0,
+      "unit": "count",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "causal delivery",
+      "metric": "largest hold-back queue",
+      "value": 1958,
+      "unit": "envelopes",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "causal delivery",
+      "metric": "left in the queue at the end",
+      "value": 0,
+      "unit": "envelopes",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "causal delivery",
+      "metric": "apply rate with random order",
+      "value": 1479.7,
+      "unit": "writes/s",
+      "n": 2001,
+      "detail": ""
+    },
+    {
+      "section": "causal delivery",
+      "metric": "rows changed by delivering everything twice",
+      "value": 0,
+      "unit": "count",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "replication delay, steady writes: median",
+      "value": 1,
+      "unit": "ms",
+      "n": 200,
+      "detail": "timestamps have 1 ms resolution"
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "replication delay, steady writes: p95",
+      "value": 2,
+      "unit": "ms",
+      "n": 200,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "replication delay, steady writes: max",
+      "value": 5,
+      "unit": "ms",
+      "n": 200,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "burst: sender commits",
+      "value": 1218.8,
+      "unit": "writes/s",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "burst: applied on the peer, end to end",
+      "value": 1218.68,
+      "unit": "writes/s",
+      "n": 1000,
+      "detail": "820.56 ms in all"
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "catch-up after a partition, 10 writes behind",
+      "value": 9.38,
+      "unit": "ms",
+      "n": 10,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "catch-up after a partition, 100 writes behind",
+      "value": 46.54,
+      "unit": "ms",
+      "n": 100,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "catch-up after a partition, 1000 writes behind",
+      "value": 402.35,
+      "unit": "ms",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "replication (in-memory network)",
+      "metric": "conflicts on the peer after all of the above",
+      "value": 0,
+      "unit": "count",
+      "n": null,
+      "detail": "both nodes hold the same number of items"
+    },
+    {
+      "section": "commit (disk database)",
+      "metric": "validate + commit + publish, one write: median",
+      "value": 0.76,
+      "unit": "ms",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "commit (disk database)",
+      "metric": "validate + commit + publish, one write: p95",
+      "value": 1.02,
+      "unit": "ms",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "commit (disk database)",
+      "metric": "writes per second, one at a time",
+      "value": 1198.35,
+      "unit": "writes/s",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "commit (disk database)",
+      "metric": "one batch of 50 writes (one transaction)",
+      "value": 21.33,
+      "unit": "ms",
+      "n": 50,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "replication delay, steady writes: median",
+      "value": 2,
+      "unit": "ms",
+      "n": 200,
+      "detail": "timestamps have 1 ms resolution"
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "replication delay, steady writes: p95",
+      "value": 3,
+      "unit": "ms",
+      "n": 200,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "replication delay, steady writes: max",
+      "value": 15,
+      "unit": "ms",
+      "n": 200,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "burst: sender commits",
+      "value": 806.87,
+      "unit": "writes/s",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "burst: applied on the peer, end to end",
+      "value": 806.85,
+      "unit": "writes/s",
+      "n": 1000,
+      "detail": "1239.38 ms in all"
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "catch-up after a partition, 10 writes behind",
+      "value": 11.65,
+      "unit": "ms",
+      "n": 10,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "catch-up after a partition, 100 writes behind",
+      "value": 53.93,
+      "unit": "ms",
+      "n": 100,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "catch-up after a partition, 1000 writes behind",
+      "value": 713.37,
+      "unit": "ms",
+      "n": 1000,
+      "detail": ""
+    },
+    {
+      "section": "replication (libp2p over TCP on this machine)",
+      "metric": "conflicts on the peer after all of the above",
+      "value": 0,
+      "unit": "count",
+      "n": null,
+      "detail": "both nodes hold the same number of items"
+    },
+    {
+      "section": "planning (templates)",
+      "metric": "plan from a template: median",
+      "value": 0.83,
+      "unit": "ms",
+      "n": 4,
+      "detail": "4 of 4 do what was asked"
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "first call, includes loading the model",
+      "value": 830.3,
+      "unit": "ms",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "requests that got a valid plan",
+      "value": 11,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "plans that do exactly what was asked",
+      "value": 10,
+      "unit": "count",
+      "n": 12,
+      "detail": "checked by a fixed rule per request"
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "planning time: median",
+      "value": 2929.7,
+      "unit": "ms",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "planning time: p95",
+      "value": 10464.68,
+      "unit": "ms",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "requests that needed a correction round",
+      "value": 2,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen2.5-coder:1.5b)",
+      "metric": "requests the clean-up rules adjusted",
+      "value": 1,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "first call, includes loading the model",
+      "value": 64400.89,
+      "unit": "ms",
+      "n": null,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "requests that got a valid plan",
+      "value": 11,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "plans that do exactly what was asked",
+      "value": 11,
+      "unit": "count",
+      "n": 12,
+      "detail": "checked by a fixed rule per request"
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "planning time: median",
+      "value": 35208.12,
+      "unit": "ms",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "planning time: p95",
+      "value": 72904.35,
+      "unit": "ms",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "requests that needed a correction round",
+      "value": 0,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    },
+    {
+      "section": "planning (qwen3.5:4b)",
+      "metric": "requests the clean-up rules adjusted",
+      "value": 0,
+      "unit": "count",
+      "n": 12,
+      "detail": ""
+    }
+  ],
+  "planning": [
+    {
+      "model": "template",
+      "prompt": "We sold 3 Butter Croissant",
+      "ms": 1.65,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "template",
+      "prompt": "Restock 24 Oat Drink 1L",
+      "ms": 0.83,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "template",
+      "prompt": "Set the reorder level of Rolled Oats 1kg to 8",
+      "ms": 0.78,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "template",
+      "prompt": "Set the price of Flapjack to 2.40",
+      "ms": 0.48,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "We sold 3 Butter Croissant",
+      "ms": 2434.64,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Restock 24 Oat Drink 1L",
+      "ms": 6617.01,
+      "valid": true,
+      "asAsked": false,
+      "repairs": 1,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Set the reorder level of Rolled Oats 1kg to 8",
+      "ms": 2929.7,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Set the price of Flapjack to 2.40",
+      "ms": 2721.83,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Add a Frozen category with Vanilla Ice Cream (SKU FRZ-01) at 4.50, 20 in stock",
+      "ms": 4593.35,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Make all Bakery items 10% more expensive",
+      "ms": 2650.83,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "We sold 4 Sourdough Loaf and 12 Butter Croissant today",
+      "ms": 4688.75,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 1,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "24 Orange Juice 1L arrived and 3 Hass Avocado went bad",
+      "ms": 10464.68,
+      "valid": false,
+      "asAsked": false,
+      "repairs": 1,
+      "notes": 0,
+      "error": "The model's plan did not pass validation: items.stock must be at least 0"
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Rename Flapjack to Oat Flapjack",
+      "ms": 2288.54,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Delete the item Smooth Peanut Butter",
+      "ms": 1783.65,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "Add supplier Northfield Dairy with email orders@northfield.example and link it to Whole Milk 1L",
+      "ms": 4679.35,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen2.5-coder:1.5b",
+      "prompt": "How many items are in each category?",
+      "ms": 2511.27,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "We sold 3 Butter Croissant",
+      "ms": 24548.08,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Restock 24 Oat Drink 1L",
+      "ms": 45056.1,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Set the reorder level of Rolled Oats 1kg to 8",
+      "ms": 29636.8,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Set the price of Flapjack to 2.40",
+      "ms": 23435.86,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Add a Frozen category with Vanilla Ice Cream (SKU FRZ-01) at 4.50, 20 in stock",
+      "ms": 35208.12,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Make all Bakery items 10% more expensive",
+      "ms": 24715.27,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "We sold 4 Sourdough Loaf and 12 Butter Croissant today",
+      "ms": 35673.51,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "24 Orange Juice 1L arrived and 3 Hass Avocado went bad",
+      "ms": 52834.37,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Rename Flapjack to Oat Flapjack",
+      "ms": 31250.14,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Delete the item Smooth Peanut Butter",
+      "ms": 32484.95,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "Add supplier Northfield Dairy with email orders@northfield.example and link it to Whole Milk 1L",
+      "ms": 37411.13,
+      "valid": true,
+      "asAsked": true,
+      "repairs": 0,
+      "notes": 0,
+      "error": ""
+    },
+    {
+      "model": "qwen3.5:4b",
+      "prompt": "How many items are in each category?",
+      "ms": 72904.35,
+      "valid": false,
+      "asAsked": false,
+      "repairs": 0,
+      "notes": 0,
+      "error": "The model's answer was cut off at 512 tokens (it may have been repeating itself). Try a shorter or simpler request."
+    }
+  ]
+}

@@ -20,6 +20,12 @@ const initial = {
   ledgerVersion: 0,
   lastEventAt: null,
   loaded: false,
+  // agent layer
+  agents: null, // { self, peers, dialogue, memory } from /api/agents
+  conversations: {}, // id -> conversation
+  agentMessages: {}, // conversation id -> messages ordered by turn
+  agentStates: {}, // node id -> { state, conversation_id, ts }
+  scenarioRuns: {}, // run id -> scenario run, from live events
 };
 
 function reducer(state, action) {
@@ -36,8 +42,26 @@ function reducer(state, action) {
         model: action.status?.model ?? state.model,
         loaded: true,
         error: null,
+        agents: action.agents ?? state.agents,
+        conversations: action.conversations ? byId(action.conversations) : state.conversations,
+        agentStates: action.agents ? Object.fromEntries((action.agents.states ?? []).map((s) => [s.node_id, s])) : state.agentStates,
       };
     }
+    case 'agents':
+      return { ...state, agents: action.agents, agentStates: { ...Object.fromEntries((action.agents.states ?? []).map((s) => [s.node_id, s])), ...state.agentStates } };
+    case 'conversation': {
+      const existing = state.conversations[action.conversation.id];
+      if (existing && existing.revision > action.conversation.revision) return state;
+      return { ...state, conversations: { ...state.conversations, [action.conversation.id]: action.conversation }, lastEventAt: Date.now() };
+    }
+    case 'agentMessages':
+      return { ...state, agentMessages: { ...state.agentMessages, [action.id]: mergeMessages(state.agentMessages[action.id], action.messages) } };
+    case 'agentMessage': {
+      const id = action.message.conversation_id;
+      return { ...state, agentMessages: { ...state.agentMessages, [id]: mergeMessages(state.agentMessages[id], [action.message]) }, lastEventAt: Date.now() };
+    }
+    case 'agentState':
+      return { ...state, agentStates: { ...state.agentStates, [action.state.node_id]: action.state } };
     case 'status':
       return { ...state, status: action.status, model: action.status?.model ?? state.model };
     case 'connection':
@@ -57,9 +81,23 @@ function reducer(state, action) {
       return { ...state, model: { ...(state.model ?? {}), ...action.model } };
     case 'ledger':
       return { ...state, ledgerVersion: state.ledgerVersion + 1, lastEventAt: Date.now() };
+    case 'scenario':
+      return { ...state, scenarioRuns: { ...state.scenarioRuns, [action.run.id]: action.run }, lastEventAt: Date.now() };
+    case 'faults':
+      return state.status ? { ...state, status: { ...state.status, faults: action.faults } } : state;
     default:
       return state;
   }
+}
+
+function byId(list) {
+  return Object.fromEntries(list.map((x) => [x.id, x]));
+}
+
+function mergeMessages(current = [], incoming) {
+  const map = new Map(current.map((m) => [m.id, m]));
+  for (const m of incoming) map.set(m.id, m);
+  return [...map.values()].sort((a, b) => a.turn - b.turn);
 }
 
 function mergeEvents(current, incoming, cap = MAX_EVENTS) {
@@ -75,8 +113,12 @@ export function MeshProvider({ baseUrl, children }) {
   const socketRef = useRef(null);
 
   const loadSnapshot = useCallback(async () => {
-    const [status, tasks, activity, peers] = await Promise.all([api.status(), api.tasks(), api.activity({ limit: 300 }), api.peers()]);
-    dispatch({ type: 'snapshot', status, tasks: tasks.tasks, activity: activity.events, peers: peers.peers });
+    // The agent endpoints are optional: a node without an agent (or an older node) still loads.
+    const [status, tasks, activity, peers, agents, conversations] = await Promise.all([
+      api.status(), api.tasks(), api.activity({ limit: 300 }), api.peers(),
+      api.agents().catch(() => null), api.conversations({ limit: 100 }).catch(() => null),
+    ]);
+    dispatch({ type: 'snapshot', status, tasks: tasks.tasks, activity: activity.events, peers: peers.peers, agents, conversations: conversations?.conversations ?? null });
   }, [api]);
 
   useEffect(() => {
@@ -113,6 +155,11 @@ export function MeshProvider({ baseUrl, children }) {
         else if (type === 'peers') dispatch({ type: 'peers', peers: payload });
         else if (type === 'model') dispatch({ type: 'model', model: payload });
         else if (type === 'ledger') dispatch({ type: 'ledger' });
+        else if (type === 'conversation') dispatch({ type: 'conversation', conversation: payload });
+        else if (type === 'agent_message') dispatch({ type: 'agentMessage', message: payload });
+        else if (type === 'agent_state') dispatch({ type: 'agentState', state: payload });
+        else if (type === 'scenario') dispatch({ type: 'scenario', run: payload });
+        else if (type === 'faults') dispatch({ type: 'faults', faults: payload });
       };
       socket.onclose = () => {
         if (closed) return;
@@ -143,6 +190,10 @@ export function MeshProvider({ baseUrl, children }) {
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       api.status().then((status) => dispatch({ type: 'status', status })).catch(() => {});
+      // Peer events fire on status changes only; refresh so "last seen" and clocks stay current.
+      api.peers().then(({ peers }) => dispatch({ type: 'peers', peers })).catch(() => {});
+      // Agent profiles carry live stats (thoughts, overrides, memory); peers' arrive with heartbeats.
+      api.agents().then((agents) => dispatch({ type: 'agents', agents })).catch(() => {});
     }, 5000);
     return () => clearInterval(t);
   }, [api]);
@@ -155,10 +206,28 @@ export function MeshProvider({ baseUrl, children }) {
   }, [api, state.activity]);
 
   const upsertTask = useCallback((task) => task && dispatch({ type: 'task', task }), []);
+  const loadConversation = useCallback(
+    async (id) => {
+      const { conversation, messages } = await api.conversation(id);
+      dispatch({ type: 'conversation', conversation });
+      dispatch({ type: 'agentMessages', id, messages });
+      return conversation;
+    },
+    [api],
+  );
 
   const value = useMemo(
-    () => ({ ...state, api, reload: loadSnapshot, loadOlderActivity, upsertTask, taskList: Object.values(state.tasks).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)) }),
-    [state, api, loadSnapshot, loadOlderActivity, upsertTask],
+    () => ({
+      ...state,
+      api,
+      reload: loadSnapshot,
+      loadOlderActivity,
+      upsertTask,
+      loadConversation,
+      taskList: Object.values(state.tasks).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+      conversationList: Object.values(state.conversations).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)),
+    }),
+    [state, api, loadSnapshot, loadOlderActivity, upsertTask, loadConversation],
   );
   return <MeshContext.Provider value={value}>{children}</MeshContext.Provider>;
 }

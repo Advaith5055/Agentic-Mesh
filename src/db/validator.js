@@ -25,6 +25,15 @@ export function validateOperation(db, operation) {
   const { op, table, data, key } = operation;
   const spec = TABLES[table];
   if (!spec) return { ok: false, errors: [err('UNKNOWN_TABLE', null, `Table "${table}" is not allowed`)] };
+  // Repair operations are produced only by conflict resolution, never by plans or requests.
+  if (op === 'PUT') {
+    validatePut(db, spec, table, data, errors);
+    return { ok: errors.length === 0, errors };
+  }
+  if (op === 'REMOVE') {
+    if (checkKey(spec, table, key, errors) && rowExists(db, table, key)) checkRestrict(db, spec, table, key, errors);
+    return { ok: errors.length === 0, errors };
+  }
   if (!spec.operations.includes(op)) {
     return { ok: false, errors: [err('OPERATION_NOT_ALLOWED', null, `${op} is not allowed on ${table}`)] };
   }
@@ -56,8 +65,40 @@ function validateInsert(db, spec, table, data, errors) {
   if (rowExists(db, table, pick(data, spec.primaryKey))) {
     errors.push(err('DUPLICATE_KEY', spec.primaryKey.join(','), `A ${table} row with this key already exists`));
   }
+  if (table === 'stock_movements') checkMovementSign(data, errors);
+  if (table === 'purchase_orders') {
+    if (data.status !== 'ordered') errors.push(err('STATE', 'status', 'A new purchase order starts as "ordered"'));
+    if (data.closed_at) errors.push(err('STATE', 'closed_at', 'A new purchase order cannot already be closed'));
+  }
+  if (errors.length) return;
   checkReferences(db, spec, table, data, errors);
   checkUnique(db, spec, table, data, null, errors);
+}
+
+/**
+ * A purchase order can only change while it is still "ordered". Receiving or cancelling it closes
+ * it for good, on every replica: two nodes that close the same order differently get a conflict.
+ */
+function checkOrderUpdate(db, key, data, errors) {
+  const current = db.prepare('SELECT status FROM purchase_orders WHERE id = ?').get(key.id);
+  if (!current) return;
+  if (current.status !== 'ordered') {
+    errors.push(err('STATE', 'status', `This purchase order was already ${current.status} and cannot be changed`));
+    return;
+  }
+  const closing = data.status === 'received' || data.status === 'cancelled';
+  if (closing && !data.closed_at) errors.push(err('REQUIRED', 'closed_at', 'Closing a purchase order needs closed_at'));
+  if (!closing && data.closed_at) errors.push(err('STATE', 'closed_at', 'Only a received or cancelled order has closed_at'));
+}
+
+/** Sales and waste take stock out, deliveries and returns put it in; corrections go either way. */
+export const MOVEMENT_SIGN = { sale: -1, waste: -1, delivery: 1, return: 1, correction: 0 };
+
+function checkMovementSign(data, errors) {
+  const sign = MOVEMENT_SIGN[data.reason];
+  if (sign && Math.sign(data.change) !== sign) {
+    errors.push(err('RANGE', 'change', `A ${data.reason} must ${sign < 0 ? 'take stock out (negative change)' : 'add stock (positive change)'}`));
+  }
 }
 
 function validateUpdate(db, spec, table, key, data, errors) {
@@ -85,8 +126,31 @@ function validateUpdate(db, spec, table, key, data, errors) {
     errors.push(err('NOT_FOUND', null, `No ${table} row matches the given key`));
     return;
   }
+  if (table === 'purchase_orders') checkOrderUpdate(db, key, data, errors);
   checkReferences(db, spec, table, data, errors);
   checkUnique(db, spec, table, data, key, errors);
+}
+
+/** PUT: a complete row. Same value rules as an insert; the row may or may not exist already. */
+function validatePut(db, spec, table, data, errors) {
+  if (!isPlainObject(data)) {
+    errors.push(err('INVALID', null, 'PUT needs a data object with the whole row'));
+    return;
+  }
+  checkUnknownColumns(spec, table, data, errors);
+  for (const [column, col] of Object.entries(spec.columns)) {
+    const value = data[column];
+    const missing = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    if (missing) {
+      if (col.required || col.generated) errors.push(err('REQUIRED', column, `${table}.${column} is required`));
+      continue;
+    }
+    checkValue(table, column, col, value, errors);
+  }
+  if (errors.length) return;
+  if (table === 'stock_movements') checkMovementSign(data, errors);
+  checkReferences(db, spec, table, data, errors);
+  checkUnique(db, spec, table, data, pick(data, spec.primaryKey), errors);
 }
 
 function validateDelete(db, spec, table, key, errors) {
@@ -95,6 +159,10 @@ function validateDelete(db, spec, table, key, errors) {
     errors.push(err('NOT_FOUND', null, `No ${table} row matches the given key`));
     return;
   }
+  checkRestrict(db, spec, table, key, errors);
+}
+
+function checkRestrict(db, spec, table, key, errors) {
   for (const ref of spec.referencedBy) {
     if (ref.onDelete !== 'RESTRICT') continue;
     const count = db
@@ -155,6 +223,7 @@ function checkValue(table, column, col, value, errors) {
       }
       if (col.min !== undefined && value < col.min) errors.push(err('RANGE', column, `${where} must be at least ${col.min}`));
       if (col.max !== undefined && value > col.max) errors.push(err('RANGE', column, `${where} must be at most ${col.max}`));
+      if (col.notZero && value === 0) errors.push(err('RANGE', column, `${where} cannot be 0`));
       return;
     }
     case 'email':
@@ -168,6 +237,9 @@ function checkValue(table, column, col, value, errors) {
       }
       if (col.pattern && !col.pattern.test(value)) {
         errors.push(err('PATTERN', column, `${where} has an invalid format`));
+      }
+      if (col.enum && !col.enum.includes(value)) {
+        errors.push(err('ENUM', column, `${where} must be one of ${col.enum.join(', ')}`));
       }
       if (col.type === 'email' && !EMAIL_RE.test(value)) {
         errors.push(err('PATTERN', column, `${where} must be an email address`));
@@ -187,7 +259,7 @@ function checkReferences(db, spec, table, data, errors) {
       .prepare(`SELECT 1 FROM ${quoteIdent(refTable)} WHERE ${quoteIdent(refColumn)} = ?`)
       .get(data[column]);
     if (!found) {
-      errors.push(err('FOREIGN_KEY', column, `${table}.${column} points to a ${refTable} row that does not exist`));
+      errors.push(err('FOREIGN_KEY', column, `${table}.${column} points to a row in ${refTable} that does not exist`));
     }
   }
 }
