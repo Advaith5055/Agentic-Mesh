@@ -672,7 +672,7 @@ python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-
 | `ALLOW_PUBLIC_READ` | `true` | Allow unauthenticated read endpoints |
 | `SEED_DEMO_DATA` | `false` | Seed sample tasks/approvals for demos |
 | `API_KEY` | `mesh-dev-key` | API key for mutation endpoints |
-| `CORS_ORIGINS` | `http://localhost:5173` | Allowed CORS origins |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000` | Comma-separated allowed CORS origins |
 
 ---
 
