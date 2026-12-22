@@ -147,6 +147,7 @@ def main():
     recovered_json_count = 0
     schema_valid_count = 0
     reference_match_count = 0
+    model_call_failures = 0
 
     for i, item in enumerate(lines, 1):
         user_prompt = item["messages"][0]["content"]
@@ -159,6 +160,7 @@ def main():
         else:
             output_text = call_ollama(user_prompt, args.ollama_url, args.model)
             if output_text is None:
+                model_call_failures += 1
                 print("   [FAIL] Model call failed")
                 continue
 
@@ -216,8 +218,10 @@ def main():
         print("Reference Plan Match:   N/A (offline mode validates target data only)")
     else:
         print(f"Reference Plan Match:   {reference_match_count}/{total} ({reference_match_count/total*100:.1f}%)")
+        print(f"Model Call Failures:    {model_call_failures}/{total}")
     print("================================================================\n")
+    return 1 if model_call_failures else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

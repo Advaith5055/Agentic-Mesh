@@ -109,6 +109,7 @@ The script produces a comprehensive scorecard:
 - **Recovered JSON %**: Measures outputs where a JSON array was extracted from surrounding text. Schema and reference checks also use recovered plans.
 - **Schema Compliant Plans %**: Verifies operations and tables are allowed and required insert fields are present.
 - **Reference Plan Match %**: In live mode, checks whether the model produced the expected operations and values. JSON object key order, whitespace, and equivalent numbers such as `75` and `75.00` do not affect the match. Operation order still matters.
+- **Model Call Failures**: Counts failed Ollama requests. Live evaluation exits with a nonzero status if any request fails, so scripts can detect an incomplete run.
 
 ---
 
