@@ -103,6 +103,25 @@ def canonicalize_plan(plan):
     return json.dumps(normalize(plan), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def validate_example(example, live):
+    """Check the chat format before evaluation makes any model requests."""
+    if not isinstance(example, dict) or not isinstance(example.get("messages"), list):
+        raise ValueError("expected an object with a messages array")
+    messages = example["messages"]
+    if len(messages) != 2:
+        raise ValueError("expected one user message and one assistant message")
+    for message, role in zip(messages, ("user", "assistant")):
+        if not isinstance(message, dict) or message.get("role") != role:
+            raise ValueError(f"expected a {role} message")
+        if not isinstance(message.get("content"), str) or not message["content"].strip():
+            raise ValueError(f"{role} content must be a nonempty string")
+    if live:
+        try:
+            json.loads(messages[1]["content"])
+        except json.JSONDecodeError as err:
+            raise ValueError("assistant content must be valid JSON for live comparison") from err
+
+
 if sys.stdout.encoding != 'utf-8':
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -130,9 +149,14 @@ def main():
                 if not line.strip():
                     continue
                 try:
-                    lines.append(json.loads(line))
+                    example = json.loads(line)
+                    validate_example(example, live=not args.offline)
+                    lines.append(example)
                 except json.JSONDecodeError as err:
                     print(f"Error: invalid JSON in {args.eval_file} at line {line_number}: {err.msg} (column {err.colno}).")
+                    sys.exit(1)
+                except ValueError as err:
+                    print(f"Error: invalid example in {args.eval_file} at line {line_number}: {err}.")
                     sys.exit(1)
     except OSError as err:
         print(f"Error: could not read {args.eval_file}: {err}")

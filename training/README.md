@@ -99,6 +99,8 @@ python training/evaluate.py --offline
 ```
 This checks the reference plans in `eval.jsonl` without calling a model. It is a dataset sanity check, not a model accuracy score.
 
+Each JSONL line must contain a `messages` array with one user message followed by one assistant message. Both need nonempty string content. Live evaluation also requires the assistant content to be valid JSON before any model calls begin.
+
 ### Live Evaluation against Local Ollama:
 ```bash
 python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-mesh-planner
