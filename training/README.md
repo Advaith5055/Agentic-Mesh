@@ -81,6 +81,8 @@ python training/train_qlora.py \
   --lora_alpha 32
 ```
 
+The `--epochs` option accepts fractional values. For example, `--epochs 0.5` requests roughly half a pass through the training dataset for a shorter run.
+
 ### Key Hyperparameters:
 - **Quantization**: 4-bit NormalFloat4 (NF4) with double quantization.
 - **LoRA Targets**: `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`.

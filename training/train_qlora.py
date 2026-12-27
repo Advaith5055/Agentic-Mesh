@@ -32,7 +32,7 @@ def parse_args():
     parser.add_argument("--max_seq_length", type=int, default=1024, help="Maximum sequence length")
     parser.add_argument("--batch_size", type=int, default=2, help="Per-device training batch size")
     parser.add_argument("--grad_accum", type=int, default=4, help="Gradient accumulation steps")
-    parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs")
+    parser.add_argument("--epochs", type=float, default=3.0, help="Number of training epochs (fractional values are allowed)")
     parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate")
     parser.add_argument("--lora_r", type=int, default=16, help="LoRA rank r")
     parser.add_argument("--lora_alpha", type=int, default=32, help="LoRA alpha scaling parameter")
