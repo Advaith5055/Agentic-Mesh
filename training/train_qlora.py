@@ -17,7 +17,8 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     BitsAndBytesConfig,
-    TrainingArguments
+    TrainingArguments,
+    set_seed
 )
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from trl import SFTTrainer
@@ -33,6 +34,7 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=2, help="Per-device training batch size")
     parser.add_argument("--grad_accum", type=int, default=4, help="Gradient accumulation steps")
     parser.add_argument("--epochs", type=float, default=3.0, help="Number of training epochs (fractional values are allowed)")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed for model initialization and training")
     parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate")
     parser.add_argument("--lora_r", type=int, default=16, help="LoRA rank r")
     parser.add_argument("--lora_alpha", type=int, default=32, help="LoRA alpha scaling parameter")
@@ -73,6 +75,7 @@ def normalized_user_prompts(dataset):
 
 def main():
     args = parse_args()
+    set_seed(args.seed)
     print("================================================================")
     print("  AGENTIC MESH — GEMMA QLoRA FINE-TUNING PIPELINE               ")
     print("================================================================")
@@ -81,6 +84,7 @@ def main():
     print(f"Evaluation Data:  {args.eval_file}")
     print(f"Output Adapter:   {args.output_dir}")
     print(f"LoRA Rank:        {args.lora_r} (alpha: {args.lora_alpha})")
+    print(f"Random Seed:      {args.seed}")
     print("================================================================\n")
 
     # 1. Load and check datasets before allocating model resources.
@@ -155,6 +159,7 @@ def main():
     # 7. Training Arguments
     training_args = TrainingArguments(
         output_dir=args.output_dir,
+        seed=args.seed,
         per_device_train_batch_size=args.batch_size,
         gradient_accumulation_steps=args.grad_accum,
         num_train_epochs=args.epochs,
