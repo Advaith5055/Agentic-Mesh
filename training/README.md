@@ -85,6 +85,8 @@ The `--epochs` option accepts fractional values. For example, `--epochs 0.5` req
 
 The `--seed` option sets the random seed for initialization and training (default `42`). Use the same seed when comparing runs. Hardware and library differences can still affect reproducibility.
 
+If the `--eval_file` path does not exist, training continues without evaluation and prints a warning. Check the path if you expected evaluation metrics during training.
+
 ### Key Hyperparameters:
 - **Quantization**: 4-bit NormalFloat4 (NF4) with double quantization.
 - **LoRA Targets**: `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`.

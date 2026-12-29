@@ -90,7 +90,11 @@ def main():
     # 1. Load and check datasets before allocating model resources.
     print("Loading datasets...")
     train_dataset = load_dataset("json", data_files=args.train_file, split="train")
-    eval_dataset = load_dataset("json", data_files=args.eval_file, split="train") if os.path.exists(args.eval_file) else None
+    if os.path.exists(args.eval_file):
+        eval_dataset = load_dataset("json", data_files=args.eval_file, split="train")
+    else:
+        eval_dataset = None
+        print(f"Warning: evaluation file '{args.eval_file}' was not found. Training will continue without evaluation.")
 
     if eval_dataset is not None:
         shared_prompts = normalized_user_prompts(train_dataset) & normalized_user_prompts(eval_dataset)
