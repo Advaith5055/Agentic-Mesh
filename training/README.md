@@ -112,6 +112,8 @@ Each JSONL line must contain a `messages` array with one user message followed b
 python training/evaluate.py --ollama_url http://localhost:11434 --model agentic-mesh-planner
 ```
 
+Use `--temperature 0` to request less random outputs when comparing model plans. The default is `0.2`. The scorecard run header displays the selected temperature.
+
 The script produces a comprehensive scorecard:
 - **Raw JSON Syntax %**: Measures outputs that parse directly as JSON.
 - **Recovered JSON %**: Measures outputs where a JSON array was extracted from surrounding text. Schema and reference checks also use recovered plans.

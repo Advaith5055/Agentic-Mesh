@@ -11,6 +11,7 @@ Computes:
 
 import argparse
 import json
+import math
 import os
 import sys
 import urllib.request
@@ -32,17 +33,21 @@ def parse_args():
     parser.add_argument("--eval_file", type=str, default="training/eval.jsonl", help="Evaluation jsonl path")
     parser.add_argument("--ollama_url", type=str, default="http://localhost:11434", help="Ollama API base URL")
     parser.add_argument("--model", type=str, default="gemma4:e2b", help="Model name in Ollama")
+    parser.add_argument("--temperature", type=float, default=0.2, help="Sampling temperature for live evaluation")
     parser.add_argument("--offline", action="store_true", help="Validate targets in eval_file without calling Ollama")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not math.isfinite(args.temperature) or args.temperature < 0:
+        parser.error("--temperature must be a finite, nonnegative number")
+    return args
 
 
-def call_ollama(prompt, base_url, model):
+def call_ollama(prompt, base_url, model, temperature):
     url = f"{base_url}/api/chat"
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
-        "options": {"temperature": 0.2}
+        "options": {"temperature": temperature}
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
@@ -136,6 +141,8 @@ def main():
     print("================================================================")
     print(f"Eval File:     {args.eval_file}")
     print(f"Mode:          {'Offline Target Validation' if args.offline else f'Live Ollama ({args.model})'}")
+    if not args.offline:
+        print(f"Temperature:   {args.temperature}")
     print("================================================================\n")
 
     if not os.path.exists(args.eval_file):
@@ -182,7 +189,7 @@ def main():
         if args.offline:
             output_text = target_output
         else:
-            output_text = call_ollama(user_prompt, args.ollama_url, args.model)
+            output_text = call_ollama(user_prompt, args.ollama_url, args.model, args.temperature)
             if output_text is None:
                 model_call_failures += 1
                 print("   [FAIL] Model call failed")
