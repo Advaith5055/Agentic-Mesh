@@ -122,17 +122,19 @@ def main():
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    # 4. Load Base Model in 4-bit
-    print(f"Loading base model '{args.model_id}' in 4-bit precision...")
-    device_map = "auto" if torch.cuda.is_available() else None
+    # 4. Load the base model, using 4-bit quantization on CUDA.
+    use_cuda = torch.cuda.is_available()
+    precision = "4-bit precision" if use_cuda else "default precision"
+    print(f"Loading base model '{args.model_id}' with {precision}...")
+    device_map = "auto" if use_cuda else None
     model = AutoModelForCausalLM.from_pretrained(
         args.model_id,
-        quantization_config=bnb_config if torch.cuda.is_available() else None,
+        quantization_config=bnb_config if use_cuda else None,
         device_map=device_map,
         trust_remote_code=True
     )
 
-    if torch.cuda.is_available():
+    if use_cuda:
         model = prepare_model_for_kbit_training(model)
 
     # 5. LoRA Adapter Configuration

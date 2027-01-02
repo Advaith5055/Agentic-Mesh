@@ -59,7 +59,7 @@ To run fine-tuning on a machine with a CUDA-enabled GPU (minimum 6GB VRAM recomm
 pip install torch transformers peft trl datasets bitsandbytes accelerate
 ```
 
-*(For Apple Silicon or CPU testing, training without 4-bit quantization is supported by omitting `--device_map auto`).*
+The script enables 4-bit quantization when CUDA is available. Without CUDA it loads the model at default precision, which can require substantially more memory.
 
 ---
 
